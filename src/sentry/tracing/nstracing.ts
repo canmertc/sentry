@@ -1,514 +1,511 @@
-/* eslint-disable max-lines */
-import { Hub } from '@sentry/hub';
-import { IdleTransaction, RequestInstrumentationOptions, Transaction, defaultRequestInstrumentationOptions, instrumentOutgoingRequests, startIdleTransaction } from '@sentry/tracing';
-import { Event, EventProcessor, Integration, TransactionContext, Transaction as TransactionType } from '@sentry/types';
-import { logger } from '@sentry/utils';
+import type { Client, Integration, Span, StartSpanOptions } from '@sentry/core';
+import {
+    debug,
+    generateTraceId,
+    getActiveSpan,
+    getClient,
+    getCurrentScope,
+    getRootSpan,
+    getSpanDescendants,
+    SEMANTIC_ATTRIBUTE_SENTRY_OP,
+    SEMANTIC_ATTRIBUTE_SENTRY_ORIGIN,
+    setMeasurement,
+    SPAN_STATUS_ERROR,
+    spanToJSON,
+    startIdleSpan as coreStartIdleSpan,
+    startInactiveSpan,
+    TRACING_DEFAULTS,
+} from '@sentry/core';
 
-import { APP_START_COLD, APP_START_WARM } from '../measurements';
-import { RoutingInstrumentationInstance } from './routingInstrumentation';
-import { NATIVE, NativeAppStartResponse } from '../wrapper';
-import { NativeFramesInstrumentation } from './nativeframes';
-import { APP_START_COLD as APP_START_COLD_OP, APP_START_WARM as APP_START_WARM_OP, UI_LOAD } from './ops';
-import { cancelInBackground, onlySampleIfChildSpans } from './transaction';
+import type { RoutingInstrumentationInstance } from './routingInstrumentation';
+import type { BeforeNavigate, RouteChangeContextData } from './types';
 import { StallTrackingInstrumentation } from './stalltracking';
-import { BeforeNavigate, RouteChangeContextData } from './types';
-import { adjustTransactionDuration, getTimeOriginMilliseconds, isNearToNow } from './utils';
-import { getActiveTransaction, getCurrentHub } from '@sentry/core';
+import { NATIVE } from '../wrapper';
 
-export interface NativescriptTracingOptions extends RequestInstrumentationOptions {
-    /**
-     * The time to wait in ms until the transaction will be finished. The transaction will use the end timestamp of
-     * the last finished span as the endtime for the transaction.
-     * Time is in ms.
-     *
-     * Default: 1000
-     */
-    idleTimeout: number;
+// ─── Options ─────────────────────────────────────────────────────────────────
 
-    /**
-     * The maximum duration of a transaction before it will be marked as "deadline_exceeded".
-     * If you never want to mark a transaction set it to 0.
-     * Time is in seconds.
-     *
-     * Default: 600
-     */
-    maxTransactionDuration: number;
-
-    /**
-     * The time to wait in ms until the transaction will be finished. The transaction will use the end timestamp of
-     * the last finished span as the endtime for the transaction.
-     * Time is in ms.
-     *
-     * Default: 1000
-     */
-    idleTimeoutMs: number;
-
-    /**
-     * The maximum duration (transaction duration + idle timeout) of a transaction
-     * before it will be marked as "deadline_exceeded".
-     * If you never want to mark a transaction set it to 0.
-     * Time is in ms.
-     *
-     * Default: 600000
-     */
-    finalTimeoutMs: number;
-
+export interface NativescriptTracingOptions {
     /**
      * The routing instrumentation to be used with the tracing integration.
-     * There is no routing instrumentation if nothing is passed.
+     * When provided, `NativescriptTracing` will automatically start an idle span
+     * on every route change reported via `routingInstrumentation.onRouteWillChange()`.
+     *
+     * Omit (or set to undefined) to disable automatic navigation tracing while
+     * still having the Sentry tracing infrastructure initialised. You can then
+     * start spans manually using the exported `startIdleNavigationSpan` helper or
+     * the standard `startSpan` / `startIdleSpan` functions from `@sentry/core`.
      */
     routingInstrumentation?: RoutingInstrumentationInstance;
 
     /**
-     * Does not sample transactions that are from routes that have been seen any more and don't have any spans.
-     * This removes a lot of the clutter as most back navigation transactions are now ignored.
+     * How long (ms) the idle span waits after the last child span finishes
+     * before auto-finishing itself.
      *
-     * Default: true
+     * @default 1000
+     */
+    idleTimeoutMs: number;
+
+    /**
+     * Hard deadline (ms) after which the span is finished regardless of child activity.
+     *
+     * @default 600_000
+     */
+    finalTimeoutMs: number;
+
+    /**
+     * When `true`, back-navigation spans that have no child spans and target a
+     * route that has been visited before are dropped instead of being sent to Sentry.
+     * This removes noise from simple back taps.
+     *
+     * @default true
      */
     ignoreEmptyBackNavigationTransactions: boolean;
 
     /**
-     * beforeNavigate is called before a navigation transaction is created and allows users to modify transaction
-     * context data, or drop the transaction entirely (by setting `sampled = false` in the context).
+     * Called before a navigation span is started. Receives the `StartSpanOptions`
+     * that will be passed to `startIdleSpan` and must return a (potentially
+     * modified) options object.  Return `null` to drop the span entirely.
      *
-     * @param context: The context data which will be passed to `startTransaction` by default
-     *
-     * @returns A (potentially) modified context object, with `sampled = false` if the transaction should be dropped.
+     * @default identity
      */
     beforeNavigate: BeforeNavigate;
 
     /**
-     * Track the app start time by adding measurements to the first route transaction. If there is no routing instrumentation
-     * an app start transaction will be started.
+     * Instruments the app-start time as the first navigation span.
+     * Requires `enableNative: true`.
      *
-     * Default: true
+     * @default true
      */
     enableAppStartTracking: boolean;
 
     /**
-     * Track slow/frozen frames from the native layer and adds them as measurements to all transactions.
+     * Tracks slow and frozen frames via the native layer and attaches them as
+     * span data.
+     *
+     * @default true
      */
     enableNativeFramesTracking: boolean;
 
     /**
-     * Track when and how long the JS event loop stalls for. Adds stalls as measurements to all transactions.
+     * Tracks JavaScript event loop stalls and attaches them as measurements
+     * (`stall_count`, `stall_total_time`, `stall_longest_time`) to each
+     * navigation span.
+     *
+     * @default true
      */
     enableStallTracking: boolean;
 
     /**
-     * Trace User Interaction events like touch and gestures.
+     * How long (ms) an event loop iteration must be delayed before it is
+     * counted as a stall. Only used when `enableStallTracking` is `true`.
+     *
+     * @default 50
+     */
+    stallThresholdMs: number;
+
+    /**
+     * When `true`, enables user interaction tracing. Call
+     * `NativescriptTracing.startUserInteractionSpan({ elementId, op })` to
+     * start an idle span for a button tap or other UI interaction. The span is
+     * named `<currentRoute>.<elementId>` and appears as a transaction in Sentry.
+     *
+     * Requires `routingInstrumentation` to be set so that the current route
+     * name is known.
+     *
+     * @default false
      */
     enableUserInteractionTracing: boolean;
 }
-const DEFAULT_TRACE_PROPAGATION_TARGETS = ['localhost', /^\/(?!\/)/];
 
 const defaultNativescriptTracingOptions: NativescriptTracingOptions = {
-    ...defaultRequestInstrumentationOptions,
-    idleTimeout: 1000,
-    maxTransactionDuration: 600,
-    idleTimeoutMs: 1000,
-    finalTimeoutMs: 600000,
+    idleTimeoutMs: TRACING_DEFAULTS.idleTimeout,
+    finalTimeoutMs: TRACING_DEFAULTS.finalTimeout,
     ignoreEmptyBackNavigationTransactions: true,
     beforeNavigate: (context) => context,
     enableAppStartTracking: true,
     enableNativeFramesTracking: true,
     enableStallTracking: true,
-    enableUserInteractionTracing: false
+    stallThresholdMs: 50,
+    enableUserInteractionTracing: false,
 };
 
+// ─── Public helper: startIdleNavigationSpan ───────────────────────────────────
+
 /**
- * Tracing integration for React Native.
+ * Starts an idle navigation span on the current scope.
+ *
+ * Use this when you have disabled `routingInstrumentation` in `NativescriptTracing`
+ * but still want to record navigation performance manually from your own router.
+ *
+ * ```ts
+ * import { startIdleNavigationSpan } from '@nativescript-community/sentry';
+ *
+ * frame.on('navigated', (args) => {
+ *     startIdleNavigationSpan({ name: args.entry.moduleName });
+ * });
+ * ```
  */
+export function startIdleNavigationSpan(
+    startSpanOption: Partial<StartSpanOptions> & { name: string },
+    {
+        finalTimeout = defaultNativescriptTracingOptions.finalTimeoutMs,
+        idleTimeout = defaultNativescriptTracingOptions.idleTimeoutMs,
+    }: { finalTimeout?: number; idleTimeout?: number } = {}
+): Span | undefined {
+    const client = getClient();
+    if (!client) {
+        debug.warn("[NativescriptTracing] Can't create navigation span, Sentry client not initialised.");
+        return undefined;
+    }
+
+    // Cancel any in-flight interaction span on the scope
+    const activeSpan = getActiveSpan();
+    if (activeSpan) {
+        const root = getRootSpan(activeSpan);
+        const rootJSON = spanToJSON(root);
+        if (rootJSON.op === 'ui.action' || rootJSON.op === 'ui.action.click') {
+            debug.log(`[NativescriptTracing] Canceling ${rootJSON.op} span because of new navigation.`);
+            root.setStatus({ code: SPAN_STATUS_ERROR, message: 'cancelled' });
+            root.end();
+        }
+    }
+
+    // Fresh propagation context so each navigation is its own trace
+    getCurrentScope().setPropagationContext({ traceId: generateTraceId(), sampleRand: Math.random() });
+
+    const options: StartSpanOptions = {
+        op: 'navigation',
+        forceTransaction: true,
+        ...startSpanOption,
+    };
+
+    options.attributes = {
+        [SEMANTIC_ATTRIBUTE_SENTRY_ORIGIN]: 'auto.navigation.nativescript',
+        [SEMANTIC_ATTRIBUTE_SENTRY_OP]: options.op ?? 'navigation',
+        ...options.attributes,
+    };
+
+    const idleSpan = coreStartIdleSpan(options, { idleTimeout, finalTimeout });
+
+    debug.log(`[NativescriptTracing] Started navigation span "${options.name}"`);
+
+    _hookAdjustDuration(client, idleSpan, finalTimeout);
+
+    return idleSpan;
+}
+
+// ─── Integration ─────────────────────────────────────────────────────────────
+
 export class NativescriptTracing implements Integration {
-    /**
-     * @inheritDoc
-     */
     public static id: string = 'NativescriptTracing';
-    /**
-     * @inheritDoc
-     */
     public name: string = NativescriptTracing.id;
 
-    /** NativescriptTracing options */
     public options: NativescriptTracingOptions;
 
-    public nativeFramesInstrumentation?: NativeFramesInstrumentation;
-    public stallTrackingInstrumentation?: StallTrackingInstrumentation;
-    public useAppStartWithProfiler: boolean = false;
-
-    private _inflightInteractionTransaction?: IdleTransaction;
-    private _getCurrentHub?: () => Hub;
-    private _awaitingAppStartData?: NativeAppStartResponse;
-    private _appStartFinishTimestamp?: number;
-    private _currentRoute?: string;
-    private _hasSetTracePropagationTargets: boolean;
-    private _hasSetTracingOrigins: boolean;
-    private _currentViewName: string | undefined;
+    private _awaitingAppStartData?: { appStartTime: number; isColdStart: boolean };
+    private _stallTracking?: StallTrackingInstrumentation;
+    private _currentRouteName?: string;
+    private _inflightInteractionSpan?: Span;
 
     public constructor(options: Partial<NativescriptTracingOptions> = {}) {
-        this._hasSetTracePropagationTargets = !!(options && options.tracePropagationTargets);
-        this._hasSetTracingOrigins = !!(options && options.tracingOrigins);
-
         this.options = {
             ...defaultNativescriptTracingOptions,
             ...options,
-            finalTimeoutMs:
-                options.finalTimeoutMs ?? (typeof options.maxTransactionDuration === 'number' ? options.maxTransactionDuration * 1000 : undefined) ?? defaultNativescriptTracingOptions.finalTimeoutMs,
-            idleTimeoutMs: options.idleTimeoutMs ?? options.idleTimeout ?? defaultNativescriptTracingOptions.idleTimeoutMs
         };
     }
 
-    /**
-     *  Registers routing and request instrumentation.
-     */
-    public setupOnce(
-        // @ts-ignore TODO
-        addGlobalEventProcessor: (callback: EventProcessor) => void,
-        getCurrentHub: () => Hub
-    ): void {
-        const hub = getCurrentHub();
-        const client = hub.getClient();
-        const clientOptions = client && client.getOptions();
-        // eslint-disable-next-line @typescript-eslint/unbound-method
-        const {
-            traceFetch,
-            traceXHR,
-            tracingOrigins,
-            shouldCreateSpanForRequest,
-            tracePropagationTargets: thisOptionsTracePropagationTargets,
-            routingInstrumentation,
-            enableAppStartTracking,
-            enableNativeFramesTracking,
-            enableStallTracking
-        } = this.options;
+    public setupOnce(): void {
+        const { routingInstrumentation, enableAppStartTracking, enableNativeFramesTracking, enableStallTracking, stallThresholdMs } = this.options;
 
-        this._getCurrentHub = getCurrentHub;
-        const clientOptionsTracePropagationTargets = clientOptions && clientOptions.tracePropagationTargets;
-        // There are three ways to configure tracePropagationTargets:
-        // 1. via top level client option `tracePropagationTargets`
-        // 2. via NativescriptTracing option `tracePropagationTargets`
-        // 3. via NativescriptTracing option `tracingOrigins` (deprecated)
-        //
-        // To avoid confusion, favour top level client option `tracePropagationTargets`, and fallback to
-        // NativescriptTracing option `tracePropagationTargets` and then `tracingOrigins` (deprecated).
-        //
-        // If both 1 and either one of 2 or 3 are set (from above), we log out a warning.
-        const tracePropagationTargets =
-            clientOptionsTracePropagationTargets ||
-            (this._hasSetTracePropagationTargets && thisOptionsTracePropagationTargets) ||
-            (this._hasSetTracingOrigins && tracingOrigins) ||
-            DEFAULT_TRACE_PROPAGATION_TARGETS;
-        if (__DEV__ && (this._hasSetTracePropagationTargets || this._hasSetTracingOrigins) && clientOptionsTracePropagationTargets) {
-            logger.warn(
-                '[NativescriptTracing] The `tracePropagationTargets` option was set in the NativescriptTracing integration and top level `Sentry.init`. The top level `Sentry.init` value is being used.'
-            );
-        }
-
-        if (enableAppStartTracking) {
-            this._instrumentAppStart().then(undefined, (reason: unknown) => {
-                logger.error('[NativescriptTracing] Error while instrumenting app start:', reason);
-            });
+        if (enableStallTracking) {
+            this._stallTracking = new StallTrackingInstrumentation({ minimumStallThreshold: stallThresholdMs });
         }
 
         if (enableNativeFramesTracking) {
             NATIVE.enableNativeFramesTracking();
-            this.nativeFramesInstrumentation = new NativeFramesInstrumentation(addGlobalEventProcessor, () => {
-                const self = getCurrentHub().getIntegration(NativescriptTracing);
-
-                if (self) {
-                    return !!self.nativeFramesInstrumentation;
-                }
-
-                return false;
-            });
         } else {
             NATIVE.disableNativeFramesTracking();
         }
 
-        if (enableStallTracking) {
-            this.stallTrackingInstrumentation = new StallTrackingInstrumentation();
+        if (enableAppStartTracking) {
+            this._instrumentAppStart().catch((reason) => {
+                debug.error('[NativescriptTracing] Error while instrumenting app start:', reason);
+            });
         }
 
         if (routingInstrumentation) {
-            routingInstrumentation.registerRoutingInstrumentation(this._onRouteWillChange.bind(this), this.options.beforeNavigate, this._onConfirmRoute.bind(this));
+            routingInstrumentation.registerRoutingInstrumentation(
+                this._onRouteWillChange.bind(this),
+                this.options.beforeNavigate,
+                this._onConfirmRoute.bind(this)
+            );
         } else {
-            logger.log('[NativescriptTracing] Not instrumenting route changes as routingInstrumentation has not been set.');
-        }
-
-        addGlobalEventProcessor(this._getCurrentViewEventProcessor.bind(this));
-
-        instrumentOutgoingRequests({
-            traceFetch,
-            traceXHR,
-            shouldCreateSpanForRequest,
-            tracePropagationTargets
-        });
-    }
-
-    /**
-     * To be called on a transaction start. Can have async methods
-     */
-    public onTransactionStart(transaction: Transaction): void {
-        if (isNearToNow(transaction.startTimestamp)) {
-            // Only if this method is called at or within margin of error to the start timestamp.
-            this.nativeFramesInstrumentation?.onTransactionStart(transaction);
-            this.stallTrackingInstrumentation?.onTransactionStart(transaction);
+            debug.log('[NativescriptTracing] No routingInstrumentation provided — automatic navigation tracing disabled. ' +
+                'Use startIdleNavigationSpan() to record navigation spans manually.');
         }
     }
 
-    /**
-     * To be called on a transaction finish. Cannot have async methods.
-     */
-    public onTransactionFinish(transaction: Transaction, endTimestamp?: number): void {
-        this.nativeFramesInstrumentation?.onTransactionFinish(transaction);
-        this.stallTrackingInstrumentation?.onTransactionFinish(transaction, endTimestamp);
-    }
+    // ── Private ──────────────────────────────────────────────────────────────
 
-    /**
-     * Called by the NativescriptProfiler component on first component mount.
-     */
-    public onAppStartFinish(endTimestamp: number): void {
-        this._appStartFinishTimestamp = endTimestamp;
-    }
-    /**
-     * Starts a new transaction for a user interaction.
-     * @param userInteractionId Consists of `op` representation UI Event and `elementId` unique element identifier on current screen.
-     */
-    public startUserInteractionTransaction(userInteractionId: { elementId: string | undefined; op: string }): TransactionType | undefined {
-        const { elementId, op } = userInteractionId;
-        if (!this.options.enableUserInteractionTracing) {
-            logger.log('[NativescriptTracing] User Interaction Tracing is disabled.');
-            return undefined;
-        }
-        if (!this.options.routingInstrumentation) {
-            logger.error('[NativescriptTracing] User Interaction Tracing is not working because no routing instrumentation is set.');
-            return undefined;
-        }
-        if (!elementId) {
-            logger.log('[NativescriptTracing] User Interaction Tracing can not create transaction with undefined elementId.');
-            return undefined;
-        }
-        if (!this._currentRoute) {
-            logger.log('[NativescriptTracing] User Interaction Tracing can not create transaction without a current route.');
-            return undefined;
-        }
-
-        const hub = this._getCurrentHub?.() || getCurrentHub();
-        const activeTransaction = getActiveTransaction(hub);
-        const activeTransactionIsNotInteraction = activeTransaction?.spanId !== this._inflightInteractionTransaction?.spanId;
-        if (activeTransaction && activeTransactionIsNotInteraction) {
-            logger.warn(`[NativescriptTracing] Did not create ${op} transaction because active transaction ${activeTransaction.name} exists on the scope.`);
-            return undefined;
-        }
-
-        if (this._inflightInteractionTransaction) {
-            this._inflightInteractionTransaction.cancelIdleTimeout(undefined, { restartOnChildSpanChange: false });
-            this._inflightInteractionTransaction = undefined;
-        }
-
-        const name = `${this._currentRoute}.${elementId}`;
-        const context: TransactionContext = {
-            name,
-            op,
-            trimEnd: true
+    /** Called by routing instrumentation when a route change is about to happen. */
+    private _onRouteWillChange(context: { name: string; op?: string; data?: RouteChangeContextData }): Span | undefined {
+        let spanOptions: StartSpanOptions & { name: string } = {
+            name: context.name,
+            op: context.op ?? 'navigation',
+            attributes: {
+                'route.name': context.name,
+                'route.has_been_seen': context.data?.route?.hasBeenSeen ?? false,
+            },
         };
-        this._inflightInteractionTransaction = this._startIdleTransaction(context);
-        this._inflightInteractionTransaction.registerBeforeFinishCallback((transaction: IdleTransaction) => {
-            this._inflightInteractionTransaction = undefined;
-            this.onTransactionFinish(transaction);
-        });
-        this._inflightInteractionTransaction.registerBeforeFinishCallback(onlySampleIfChildSpans);
-        this.onTransactionStart(this._inflightInteractionTransaction);
-        logger.log(`[NativescriptTracing] User Interaction Tracing Created ${op} transaction ${name}.`);
-        return this._inflightInteractionTransaction;
-    }
 
-    /**
-     *  Sets the current view name into the app context.
-     *  @param event Le event.
-     */
-    private _getCurrentViewEventProcessor(event: Event): Event {
-        if (event.contexts && this._currentViewName) {
-            event.contexts.app = { view_names: [this._currentViewName], ...event.contexts.app };
-        }
-        return event;
-    }
-
-    /**
-     * Returns the App Start Duration in Milliseconds. Also returns undefined if not able do
-     * define the duration.
-     */
-    private _getAppStartDurationMilliseconds(appStart: NativeAppStartResponse): number | undefined {
-        if (!this._appStartFinishTimestamp) {
+        // Allow user to modify or drop the span
+        const modified = this.options.beforeNavigate(spanOptions);
+        if (!modified) {
             return undefined;
         }
-        return this._appStartFinishTimestamp * 1000 - appStart.appStartTime;
+        spanOptions = modified;
+
+        const idleSpan = startIdleNavigationSpan(spanOptions, {
+            finalTimeout: this.options.finalTimeoutMs,
+            idleTimeout: this.options.idleTimeoutMs,
+        });
+
+        if (!idleSpan) {
+            return undefined;
+        }
+
+        if (this._stallTracking) {
+            const client = getClient();
+            if (client) {
+                this._stallTracking.trackSpan(client, idleSpan);
+            }
+        }
+
+        if (this.options.ignoreEmptyBackNavigationTransactions && context.data?.route?.hasBeenSeen) {
+            _hookIgnoreEmptyBackNavigation(getClient(), idleSpan);
+        }
+
+        // Attach app-start data to the first navigation span
+        if (this._awaitingAppStartData) {
+            const appStart = this._awaitingAppStartData;
+            this._awaitingAppStartData = undefined;
+            _attachAppStartToSpan(idleSpan, appStart, this._getAppStartFinishTimestamp());
+        }
+
+        return idleSpan;
+    }
+
+    /** Called by routing instrumentation once the route is confirmed (component mounted). */
+    private _onConfirmRoute(context: { name: string; data?: RouteChangeContextData }): void {
+        this._currentRouteName = context.data?.route?.name ?? context.name;
+
+        getCurrentScope().addBreadcrumb({
+            category: 'navigation',
+            type: 'navigation',
+            message: `Navigation to ${context.name}`,
+            data: {
+                from: context.data?.previousRoute?.name,
+                to: this._currentRouteName,
+            },
+        });
+
+        getCurrentScope().setTag('routing.route.name', this._currentRouteName);
     }
 
     /**
-     * Instruments the app start measurements on the first route transaction.
-     * Starts a route transaction if there isn't routing instrumentation.
+     * Start an idle span for a user interaction (e.g. a button tap).
+     *
+     * The span is named `<currentRoute>.<elementId>` and is sent to Sentry as
+     * a transaction. It auto-finishes after the last child span ends (subject
+     * to `idleTimeoutMs` / `finalTimeoutMs`). If another interaction span is
+     * already in flight it is cancelled first.
+     *
+     * ```ts
+     * // In your tap handler:
+     * const tracing = getClient()?.getIntegrationByName<NativescriptTracing>('NativescriptTracing');
+     * tracing?.startUserInteractionSpan({ elementId: 'checkout-button', op: 'ui.action.click' });
+     * ```
+     *
+     * @param userInteractionId.elementId  A unique identifier for the element
+     *   on the current screen (e.g. the button's automation ID).
+     * @param userInteractionId.op  The Sentry operation string, typically
+     *   `'ui.action'`, `'ui.action.click'`, or `'ui.action.swipe'`.
      */
+    public startUserInteractionSpan(userInteractionId: { elementId: string | undefined; op: string }): Span | undefined {
+        if (!this.options.enableUserInteractionTracing) {
+            return undefined;
+        }
+
+        const { elementId, op } = userInteractionId;
+
+        if (!elementId) {
+            debug.warn('[NativescriptTracing] startUserInteractionSpan: elementId is required.');
+            return undefined;
+        }
+
+        if (!this._currentRouteName) {
+            debug.warn('[NativescriptTracing] startUserInteractionSpan: no current route known yet — is routingInstrumentation set?');
+            return undefined;
+        }
+
+        const client = getClient();
+        if (!client) {
+            return undefined;
+        }
+
+        // Cancel any previous in-flight interaction span.
+        if (this._inflightInteractionSpan) {
+            const children = getSpanDescendants(this._inflightInteractionSpan);
+            if (children.length <= 1) {
+                // No child spans — drop it so it doesn't pollute Sentry.
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                (this._inflightInteractionSpan as any)['_sampled'] = false;
+            }
+            this._inflightInteractionSpan.end();
+            this._inflightInteractionSpan = undefined;
+        }
+
+        const name = `${this._currentRouteName}.${elementId}`;
+
+        const idleSpan = coreStartIdleSpan(
+            {
+                name,
+                op,
+                forceTransaction: true,
+                attributes: {
+                    [SEMANTIC_ATTRIBUTE_SENTRY_ORIGIN]: 'manual.ui.nativescript',
+                    [SEMANTIC_ATTRIBUTE_SENTRY_OP]: op,
+                },
+            },
+            {
+                idleTimeout: this.options.idleTimeoutMs,
+                finalTimeout: this.options.finalTimeoutMs,
+            }
+        );
+
+        this._inflightInteractionSpan = idleSpan;
+
+        // Clear the reference when the span ends.
+        const unsubscribe = client.on('spanEnd', (endedSpan: Span) => {
+            if (endedSpan !== idleSpan) {
+                return;
+            }
+            unsubscribe();
+            if (this._inflightInteractionSpan === idleSpan) {
+                this._inflightInteractionSpan = undefined;
+            }
+        });
+
+        if (this._stallTracking) {
+            this._stallTracking.trackSpan(client, idleSpan);
+        }
+
+        _hookAdjustDuration(client, idleSpan, this.options.finalTimeoutMs);
+
+        debug.log(`[NativescriptTracing] Started user interaction span "${name}" (${op})`);
+
+        return idleSpan;
+    }
+
+    private _getAppStartFinishTimestamp(): number {
+        // performance.timeOrigin + now gives wall-clock seconds for when JS became ready
+        return (typeof performance !== 'undefined' ? performance.timeOrigin + performance.now() : Date.now()) / 1000;
+    }
+
     private async _instrumentAppStart(): Promise<void> {
-        if (!this.options.enableAppStartTracking || !NATIVE.enableNative) {
+        if (!NATIVE.isNativeTransportAvailable()) {
             return;
         }
 
         const appStart = await NATIVE.fetchNativeAppStart();
-
         if (!appStart || appStart.didFetchAppStart) {
             return;
         }
 
-        if (!this.useAppStartWithProfiler) {
-            this._appStartFinishTimestamp = getTimeOriginMilliseconds() / 1000;
-        }
-
         if (this.options.routingInstrumentation) {
+            // Store it; will be attached to the first navigation span in _onRouteWillChange
             this._awaitingAppStartData = appStart;
         } else {
-            const appStartTimeSeconds = appStart.appStartTime / 1000;
-
-            const idleTransaction = this._createRouteTransaction({
-                name: 'App Start',
-                op: 'ui.load',
-                startTimestamp: appStartTimeSeconds
-            });
-
-            if (idleTransaction) {
-                this._addAppStartData(idleTransaction, appStart);
+            // No routing instrumentation — create a standalone app-start span
+            const finishTimestamp = this._getAppStartFinishTimestamp();
+            const appStartSeconds = appStart.appStartTime / 1000;
+            const span = startIdleNavigationSpan(
+                {
+                    name: 'App Start',
+                    op: 'ui.load',
+                    startTime: appStartSeconds,
+                },
+                { finalTimeout: this.options.finalTimeoutMs, idleTimeout: this.options.idleTimeoutMs }
+            );
+            if (span) {
+                _attachAppStartToSpan(span, appStart, finishTimestamp);
             }
         }
     }
+}
 
-    /**
-     * Adds app start measurements and starts a child span on a transaction.
-     */
-    private _addAppStartData(transaction: IdleTransaction, appStart: NativeAppStartResponse): void {
-        if (!this._appStartFinishTimestamp) {
-            logger.warn('App start was never finished.');
+// ─── Internal helpers ─────────────────────────────────────────────────────────
+
+function _hookAdjustDuration(client: Client, span: Span, maxDurationMs: number): void {
+    const unsubscribe = client.on('spanEnd', (endedSpan: Span) => {
+        if (endedSpan !== span) {
+            return;
+        }
+        unsubscribe();
+
+        const { timestamp, start_timestamp } = spanToJSON(span);
+        if (!timestamp || !start_timestamp) {
             return;
         }
 
-        const appStartTimeSeconds = appStart.appStartTime / 1000;
-
-        const appStartMode = appStart.isColdStart ? 'app_start_cold' : 'app_start_warm';
-        transaction.startChild({
-            description: appStart.isColdStart ? 'Cold App Start' : 'Warm App Start',
-            op: appStartMode,
-            startTimestamp: appStartTimeSeconds,
-            endTimestamp: this._appStartFinishTimestamp
-        });
-
-        const appStartDurationMilliseconds = this._appStartFinishTimestamp * 1000 - appStart.appStartTime;
-
-        transaction.setMeasurement(appStartMode, appStartDurationMilliseconds);
-    }
-
-    /** To be called when the route changes, but BEFORE the components of the new route mount. */
-    private _onRouteWillChange(context: TransactionContext): TransactionType | undefined {
-        return this._createRouteTransaction(context);
-    }
-
-    /**
-     * Creates a breadcrumb and sets the current route as a tag.
-     */
-    private _onConfirmRoute(context: TransactionContext): void {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-        this._currentRoute = context.data?.route?.name;
-
-        this._getCurrentHub?.().configureScope((scope) => {
-            if (context.data) {
-                const contextData = context.data as RouteChangeContextData;
-
-                scope.addBreadcrumb({
-                    category: 'navigation',
-                    type: 'navigation',
-                    // We assume that context.name is the name of the route.
-                    message: `Navigation to ${context.name}`,
-                    data: {
-                        from: contextData.previousRoute?.name,
-                        to: contextData.route.name
-                    }
-                });
-            }
-
-            this._currentViewName = context.name;
-            /**
-             * @deprecated tag routing.route.name will be removed in the future.
-             */
-            scope.setTag('routing.route.name', context.name);
-        });
-    }
-
-    /** Create routing idle transaction. */
-    private _createRouteTransaction(context: TransactionContext): IdleTransaction | undefined {
-        if (!this._getCurrentHub) {
-            logger.warn(`[NativescriptTracing] Did not create ${context.op} transaction because _getCurrentHub is invalid.`);
-            return undefined;
+        const durationSeconds = timestamp - start_timestamp;
+        if (durationSeconds > maxDurationMs / 1000 || durationSeconds < 0) {
+            span.setStatus({ code: SPAN_STATUS_ERROR, message: 'deadline_exceeded' });
         }
+    });
+}
 
-        if (this._inflightInteractionTransaction) {
-            logger.log(`[NativescriptTracing] Canceling ${this._inflightInteractionTransaction.op} transaction because navigation ${context.op}.`);
-            this._inflightInteractionTransaction.setStatus('cancelled');
-            this._inflightInteractionTransaction.finish();
-        }
-
-        const { finalTimeoutMs } = this.options;
-
-        const expandedContext = {
-            ...context,
-            trimEnd: true
-        };
-
-        const idleTransaction = this._startIdleTransaction(expandedContext);
-
-        this.onTransactionStart(idleTransaction);
-
-        logger.log(`[NativescriptTracing] Starting ${context.op} transaction "${context.name}" on scope`);
-
-        idleTransaction.registerBeforeFinishCallback((transaction, endTimestamp) => {
-            this.onTransactionFinish(transaction, endTimestamp);
-        });
-
-        idleTransaction.registerBeforeFinishCallback((transaction) => {
-            if (this.options.enableAppStartTracking && this._awaitingAppStartData) {
-                transaction.op = UI_LOAD;
-                this._addAppStartData(transaction, this._awaitingAppStartData);
-
-                this._awaitingAppStartData = undefined;
-            }
-        });
-
-        idleTransaction.registerBeforeFinishCallback((transaction, endTimestamp) => {
-            adjustTransactionDuration(finalTimeoutMs, transaction, endTimestamp);
-        });
-
-        if (this.options.ignoreEmptyBackNavigationTransactions) {
-            idleTransaction.registerBeforeFinishCallback((transaction) => {
-                if (
-                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-                    transaction.data?.route?.hasBeenSeen &&
-                    (!transaction.spanRecorder || transaction.spanRecorder.spans.filter((span) => span.spanId !== transaction.spanId).length === 0)
-                ) {
-                    logger.log('[NativescriptTracing] Not sampling transaction as route has been seen before. Pass ignoreEmptyBackNavigationTransactions = false to disable this feature.');
-                    // Route has been seen before and has no child spans.
-                    transaction.sampled = false;
-                }
-            });
-        }
-
-        return idleTransaction;
+function _hookIgnoreEmptyBackNavigation(client: Client | undefined, span: Span): void {
+    if (!client) {
+        return;
     }
 
-    /**
-     * Start app state aware idle transaction on the scope.
-     */
-    private _startIdleTransaction(context: TransactionContext): IdleTransaction {
-        const { idleTimeoutMs, finalTimeoutMs } = this.options;
-        const hub = this._getCurrentHub?.() || getCurrentHub();
-        const tx = startIdleTransaction(hub, context, idleTimeoutMs, finalTimeoutMs, true);
-        cancelInBackground(tx);
-        return tx;
+    const unsubscribe = client.on('spanEnd', (endedSpan: Span) => {
+        if (endedSpan !== span) {
+            return;
+        }
+        unsubscribe();
+
+        const children = getSpanDescendants(span);
+        // span itself counts as one descendant
+        const hasChildSpans = children.length > 1;
+        if (!hasChildSpans) {
+            debug.log('[NativescriptTracing] Not sampling back-navigation span — route seen before and no child spans.');
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (span as any)['_sampled'] = false;
+        }
+    });
+}
+
+function _attachAppStartToSpan(
+    span: Span,
+    appStart: { appStartTime: number; isColdStart: boolean },
+    finishTimestamp: number
+): void {
+    const appStartSeconds = appStart.appStartTime / 1000;
+    const op = appStart.isColdStart ? 'app_start_cold' : 'app_start_warm';
+    const description = appStart.isColdStart ? 'Cold App Start' : 'Warm App Start';
+
+    const childSpan = startInactiveSpan({
+        name: description,
+        op,
+        startTime: appStartSeconds,
+        parentSpan: span,
+    });
+    if (childSpan) {
+        childSpan.end(finishTimestamp);
     }
+
+    const durationMs = finishTimestamp * 1000 - appStart.appStartTime;
+    setMeasurement(op, durationMs, 'millisecond', span);
 }

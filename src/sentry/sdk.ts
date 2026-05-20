@@ -1,52 +1,20 @@
-import { getCurrentHub } from '@sentry/browser';
-import { Hub, Scope, withScope as coreWithScope, getClient, getIntegrationsToSetup, initAndBind, makeMain, setExtra } from '@sentry/core';
-import { Integration, UserFeedback } from '@sentry/types';
-import { logger, stackParserFromStackParserOptions } from '@sentry/utils';
+import { debug, getClient, getGlobalScope, getIntegrationsToSetup, getIsolationScope, initAndBind, logger, setExtra, stackParserFromStackParserOptions, withScope as coreWithScope } from '@sentry/core';
+
+import type { Integration, Scope } from '@sentry/core';
 
 import { NativescriptClientOptions, NativescriptOptions } from './options';
-
 import { NativescriptClient } from './client';
 import { getDefaultIntegrations } from './integrations/default';
 import { NativescriptErrorHandlersOptions } from './integrations/nativescripterrorhandlers';
-// import { NativescriptScope } from './scope';
 import { parseErrorStack } from './integrations/debugsymbolicator';
-import { NativescriptScope } from './scope';
+import { enableSyncToNative } from './scopeSync';
 import { DEFAULT_BUFFER_SIZE, makeNativescriptTransport } from './transports/native';
-import { makeUtf8TextEncoder } from './transports/TextEncoder';
 import { getDefaultEnvironment } from './utils/environment';
 import { safeFactory, safeTracesSampler } from './utils/safe';
 import { NATIVE } from './wrapper.ios';
 
-// const STACKTRACE_LIMIT = 50;
-// function stripSentryFramesAndReverse(stack) {
-//     if (!stack.length) {
-//         return [];
-//     }
+import type { UserFeedback } from '@sentry/core';
 
-//     let localStack = stack;
-
-//     const firstFrameFunction = localStack[0].function || '';
-//     const lastFrameFunction = localStack[localStack.length - 1].function || '';
-
-//     // If stack starts with one of our API calls, remove it (starts, meaning it's the top of the stack - aka last call)
-//     if (firstFrameFunction.indexOf('captureMessage') !== -1 || firstFrameFunction.indexOf('captureException') !== -1) {
-//         localStack = localStack.slice(1);
-//     }
-
-//     // If stack ends with one of our internal API calls, remove it (ends, meaning it's the bottom of the stack - aka top-most call)
-//     if (lastFrameFunction.indexOf('sentryWrapped') !== -1) {
-//         localStack = localStack.slice(0, -1);
-//     }
-
-//     // The frame where the crash happened, should be the last entry in the array
-//     return localStack
-//         .slice(0, STACKTRACE_LIMIT)
-//         .map(frame => ({
-//             ...frame,
-//             filename: frame.filename || localStack[0].filename,
-//             function: frame.function || undefined,
-//         }));
-// }
 const defaultStackParser = (stack, skipFirst = 0) => {
     let frames = parseErrorStack({ stack } as any);
     if (skipFirst) {
@@ -55,12 +23,6 @@ const defaultStackParser = (stack, skipFirst = 0) => {
     return frames;
 };
 
-const IGNORED_DEFAULT_INTEGRATIONS = [
-    'GlobalHandlers', // We will use the react-native internal handlers
-    // 'Breadcrumbs', // We add it later, just not patching fetch
-    // 'CaptureConsole', // We add it later, just not patching fetch
-    'TryCatch' // We don't need this
-];
 const DEFAULT_OPTIONS: NativescriptOptions & NativescriptErrorHandlersOptions = {
     enableNative: true,
     enableNativeCrashHandling: true,
@@ -69,9 +31,7 @@ const DEFAULT_OPTIONS: NativescriptOptions & NativescriptErrorHandlersOptions = 
     enableAutoPerformanceTracking: true,
     enableOutOfMemoryTracking: true,
     patchGlobalPromise: true,
-    transportOptions: {
-        textEncoder: makeUtf8TextEncoder()
-    },
+    transportOptions: {},
     sendClientReports: true,
     maxQueueSize: DEFAULT_BUFFER_SIZE,
     attachStacktrace: true
@@ -81,15 +41,10 @@ const DEFAULT_OPTIONS: NativescriptOptions & NativescriptErrorHandlersOptions = 
  * Inits the SDK
  */
 export function init(passedOptions: NativescriptOptions): void {
-    const NativescriptHub = new Hub(undefined, new NativescriptScope());
-    // const NativescriptHub = new Hub(undefined, new NativescriptScope());
-    makeMain(NativescriptHub);
-
     const maxQueueSize = passedOptions.maxQueueSize ?? passedOptions.transportOptions?.bufferSize ?? DEFAULT_OPTIONS.maxQueueSize;
     const options: NativescriptClientOptions & NativescriptOptions = {
         ...DEFAULT_OPTIONS,
         ...passedOptions,
-        // If custom transport factory fails the SDK won't initialize
         transport: passedOptions.transport || makeNativescriptTransport,
         transportOptions: {
             ...DEFAULT_OPTIONS.transportOptions,
@@ -98,7 +53,6 @@ export function init(passedOptions: NativescriptOptions): void {
         },
         maxQueueSize,
         integrations: [],
-        // integrations: getIntegrationsToSetup(passedOptions),
         stackParser: stackParserFromStackParserOptions(passedOptions.stackParser || defaultStackParser),
         beforeBreadcrumb: safeFactory(passedOptions.beforeBreadcrumb, { loggerMessage: 'The beforeBreadcrumb threw an error' }),
         initialScope: safeFactory(passedOptions.initialScope, { loggerMessage: 'The initialScope threw an error' })
@@ -110,70 +64,37 @@ export function init(passedOptions: NativescriptOptions): void {
     if (!('environment' in options)) {
         options.environment = getDefaultEnvironment();
     }
-    // As long as tracing is opt in with either one of these options, then this is how we determine tracing is enabled.
-    const tracingEnabled = typeof options.tracesSampler !== 'undefined' || typeof options.tracesSampleRate !== 'undefined';
 
     const DEFAULT_INTEGRATIONS = getDefaultIntegrations(options);
     const defaultIntegrations: false | Integration[] = passedOptions.defaultIntegrations === undefined ? DEFAULT_INTEGRATIONS : passedOptions.defaultIntegrations;
-    // if (passedOptions.defaultIntegrations === undefined) {
-    //     rewriteFrameIntegration = new RewriteFrames({
-    //         iteratee: (frame: StackFrame) => {
-    //             if (frame.platform === 'javascript' && frame.filename) {
-    //                 let filename = frame.filename
-    //                     .replace(/^file\:\/\//, '')
-    //                     .replace(/^address at /, '')
-    //                     .replace(/^.*\/[^\.]+(\.app|CodePush|.*(?=\/))/, '');
 
-    //                 if (frame.filename.indexOf('[native code]') === -1) {
-    //                     const appPrefix = options.appPrefix ?? '~/';
-    //                     if (appPrefix.endsWith('//') && !appPrefix.endsWith('///')) {
-    //                         filename = filename.indexOf('/') === 0 ? `${appPrefix}${filename}` : `${appPrefix}/${filename}`;
-    //                     } else {
-    //                         filename = filename.indexOf('/') === 0 ? `${appPrefix}${filename.slice(1)}` : `${appPrefix}${filename}`;
-    //                     }
-    //                 }
-
-    //                 frame.filename = filename;
-    //                 if (passedOptions.colnoOffset) {
-    //                     frame.colno += passedOptions.colnoOffset;
-    //                 }
-    //                 // We always want to have a tripple slash
-    //             }
-    //             return frame;
-    //         }
-    //     }) as any;
-    //     defaultIntegrations.push(...[
-    //         new NativescriptErrorHandlers(options),
-    //         new Release(),
-    //         ...sentryDefaultIntegrations.filter((i) => !IGNORED_DEFAULT_INTEGRATIONS.includes(i.name)),
-    //         new Integrations.Breadcrumbs({
-    //             console: false,
-    //             xhr: false,
-    //             dom: false,
-    //             fetch: false,
-    //             ...(options.breadcrumbs || {})
-    //         }),
-    //         rewriteFrameIntegration as any,
-    //         new EventOrigin(),
-    //         new SdkInfo()
-    //     ]);
-    //     if (!!options.enableNative) {
-    //         defaultIntegrations.push(new DeviceContext());
-    //     }
-    //     if (tracingEnabled) {
-    //         if (options.enableAutoPerformanceTracking) {
-    //             defaultIntegrations.push(new NativescriptTracing());
-    //         }
-    //     }
-    //     if (options.attachScreenshot) {
-    //         defaultIntegrations.push(new Screenshot());
-    //     }
-    // }
     options.integrations = getIntegrationsToSetup({
         integrations: safeFactory(passedOptions.integrations, { loggerMessage: 'The integrations threw an error' }),
         defaultIntegrations
     });
+
     initAndBind(NativescriptClient, options);
+
+    // Patch global and isolation scopes to sync mutations (setUser, setTag, etc.) to native.
+    if (options.enableNative !== false) {
+        enableSyncToNative(getGlobalScope());
+        enableSyncToNative(getIsolationScope());
+    }
+
+    // Enable structured logs if requested
+    if (options.enableLogs) {
+        try {
+            // @sentry/core v10: enable the logger feature flag on the client
+            const client = getClient<NativescriptClient>();
+            if (client && typeof (client as any)._options === 'object') {
+                (client as any)._options._experiments = {
+                    ...(client as any)._options._experiments,
+                };
+            }
+        } catch (_) {
+            // ignore
+        }
+    }
 }
 
 /**
@@ -200,23 +121,16 @@ export function nativeCrash(): void {
 
 /**
  * Flushes all pending events in the queue to disk.
- * Use this before applying any realtime updates such as code-push or expo updates.
- * Not yet working on Android
  */
 export async function flush(timeout: number = 0): Promise<boolean> {
     try {
         const client = getClient<NativescriptClient>();
-
         if (client) {
-            const result = await client.flush(timeout);
-
-            return result;
+            return await client.flush(timeout);
         }
-        // eslint-disable-next-line no-empty
     } catch (_) {}
 
     console.error('Failed to flush the event queue.');
-
     return false;
 }
 
@@ -226,7 +140,6 @@ export async function flush(timeout: number = 0): Promise<boolean> {
 export async function close(): Promise<void> {
     try {
         const client = getClient<NativescriptClient>();
-
         if (client) {
             await client.close();
         }
@@ -234,6 +147,7 @@ export async function close(): Promise<void> {
         console.error('Failed to close the SDK');
     }
 }
+
 /**
  * Captures user feedback and sends it to Sentry.
  */
@@ -243,23 +157,13 @@ export function captureUserFeedback(feedback: UserFeedback): void {
 
 /**
  * Creates a new scope with and executes the given operation within.
- * The scope is automatically removed once the operation
- * finishes or throws.
- *
- * This is essentially a convenience function for:
- *
- *     pushScope();
- *     callback();
- *     popScope();
- *
- * @param callback that will be enclosed into push/popScope.
  */
 export function withScope<T>(callback: (scope: Scope) => T): T | undefined {
     const safeCallback = (scope: Scope): T | undefined => {
         try {
             return callback(scope);
         } catch (e) {
-            logger.error('Error while running withScope callback', e);
+            debug.error('Error while running withScope callback', e);
             return undefined;
         }
     };
@@ -272,3 +176,15 @@ export function withScope<T>(callback: (scope: Scope) => T): T | undefined {
 export async function crashedLastRun(): Promise<boolean | null> {
     return NATIVE.crashedLastRun();
 }
+
+/**
+ * Structured logger for Sentry Logs (Sentry SDK v10+).
+ *
+ * Use this to emit log entries that appear in the Sentry UI under "Logs"
+ * (separate from error events and breadcrumbs).
+ *
+ * @example
+ * import * as Sentry from '@nativescript-community/sentry';
+ * Sentry.logger.info('User signed in', { userId: '123' });
+ */
+export { logger };

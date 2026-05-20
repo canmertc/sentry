@@ -6,22 +6,21 @@ const UNKNOWN_FUNCTION = undefined;
 
 function createFrame(frame) {
     frame.in_app = (frame.filename && !frame.filename.includes('node_modules')) || (!!frame.colno && !!frame.lineno);
-    frame.platform = frame.filename.endsWith('.js') ? 'javascript'  : 'android';
+    frame.platform = frame.filename ? (/\.(mjs|js)$/.test(frame.filename) ? 'javascript' : 'android') : undefined;
 
     return frame;
 }
 
-const nativescriptRegex =
-  /^\s*at (?:(.*\).*?|.*?) ?\()?((?:file|native|webpack|<anonymous>|[-a-z]+:|.*bundle|\/)?.*?)(?::(\d+))?(?::(\d+))?\)?\s*$/i;
+const nativescriptRegex = /^\s*at (?:(.*\).*?|.*?) ?\()?((?:file|native|webpack|<anonymous>|[-a-z]+:|.*bundle|\/)?.*?)(?::(\d+))?(?::(\d+))?\)?\s*$/i;
 
-const nativescriptFunc = line => {
+const nativescriptFunc = (line) => {
     const parts = nativescriptRegex.exec(line);
     if (parts) {
         return createFrame({
-            filename:parts[2],
-            function:parts[1] || UNKNOWN_FUNCTION,
-            lineno:parts[3] ? +parts[3] : undefined,
-            colno:parts[4] ? +parts[4] : undefined
+            filename: parts[2],
+            function: parts[1] || UNKNOWN_FUNCTION,
+            lineno: parts[3] ? +parts[3] : undefined,
+            colno: parts[4] ? +parts[4] : undefined
         });
     }
     return null;
@@ -29,24 +28,24 @@ const nativescriptFunc = line => {
 
 const nativescriptLineParser = [30, nativescriptFunc];
 
-const androidRegex =
-  /^\s*(?:(.*\).*?|.*?) ?\()?((?:Native Method|[-a-z]+:)?.*?)(?::(\d+))?(?::(\d+))?\)?\s*$/i;
+const androidRegex = /^\s*(?:(.*\).*?|.*?) ?\()?((?:Native Method|[-a-z]+:)?.*?)(?::(\d+))?(?::(\d+))?\)?\s*$/i;
 
-const androidFunc = line => {
+const androidFunc = (line) => {
     const parts = androidRegex.exec(line);
     if (parts) {
-        let func = UNKNOWN_FUNCTION, mod;
+        let func = UNKNOWN_FUNCTION,
+            mod;
         if (parts[1]) {
             const splitted = parts[1].split('.');
-            func = splitted[splitted.length-1];
+            func = splitted[splitted.length - 1];
             mod = splitted.slice(0, -1).join('.');
         }
         return createFrame({
-            filename:parts[2],
-            function:func,
-            module:mod,
-            lineno:parts[3] ? +parts[3] : undefined,
-            colno:parts[4] ? +parts[4] : undefined
+            filename: parts[2],
+            function: func,
+            module: mod,
+            lineno: parts[3] ? +parts[3] : undefined,
+            colno: parts[4] ? +parts[4] : undefined
         });
     }
     return null;
@@ -56,7 +55,9 @@ const androidLineParser = [50, androidFunc];
 
 const stackParser = stackParserFromStackParserOptions([nativescriptLineParser, androidLineParser]);
 
-console.log('stackParser', stackParser(`at androidNativeCrashTest(file:///data/data/org.nativescript.demovuesentry/files/app/bundle.js:184:92)
+console.log(
+    'stackParser',
+    stackParser(`at androidNativeCrashTest(file:///data/data/org.nativescript.demovuesentry/files/app/bundle.js:184:92)
 at invokeWithErrorHandling(file:///data/data/org.nativescript.demovuesentry/files/app/vendor.js:73859:26)
 at invoker(file:///data/data/org.nativescript.demovuesentry/files/app/vendor.js:74513:14)
 at _handleEvent(file:///data/data/org.nativescript.demovuesentry/files/app/vendor.js:23374:37)
@@ -82,4 +83,5 @@ android.os.Looper.loop(Looper.java:288)
 android.app.ActivityThread.main(ActivityThread.java:7839)
 java.lang.reflect.Method.invoke(Native Method)
 com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:548)
-com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1003)`));
+com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1003)`)
+);

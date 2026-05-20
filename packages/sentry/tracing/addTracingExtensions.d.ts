@@ -1,7 +1,6 @@
-import type { Hub, Transaction } from '@sentry/core';
-import type { CustomSamplingContext, TransactionContext } from '@sentry/types';
 /**
- * Adds React Native's extensions. Needs to be called before any transactions are created.
+ * @deprecated The tracing layer was not migrated in this release.
+ * A full rewrite targeting Sentry v10's new Span model (startIdleSpan, startSpan)
+ * will be done in a follow-up PR.
  */
 export declare function _addTracingExtensions(): void;
-export type StartTransactionFunction = (this: Hub, transactionContext: TransactionContext, customSamplingContext?: CustomSamplingContext) => Transaction;

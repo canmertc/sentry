@@ -1,4 +1,4 @@
-import { logger } from '@sentry/utils';
+import { debug } from '@sentry/core';
 import { SDK_NAME, SDK_PACKAGE_NAME, SDK_VERSION } from '../version';
 import { NATIVE } from '../wrapper';
 export const defaultSdkInfo = {
@@ -14,41 +14,30 @@ export const defaultSdkInfo = {
 /** Default SdkInfo instrumentation */
 export class SdkInfo {
     constructor() {
-        /**
-         * @inheritDoc
-         */
         this.name = SdkInfo.id;
         this._nativeSdkInfo = null;
     }
-    /**
-     * @inheritDoc
-     */
-    setupOnce(addGlobalEventProcessor) {
-        addGlobalEventProcessor(async (event) => {
-            // The native SDK info package here is only used on iOS as `beforeSend` is not called on `captureEnvelope`.
-            // this._nativeSdkInfo should be defined a following time so this call won't always be awaited.
-            if (this._nativeSdkInfo === null) {
-                try {
-                    this._nativeSdkInfo = await NATIVE.fetchNativeSdkInfo();
-                }
-                catch (e) {
-                    // If this fails, go ahead as usual as we would rather have the event be sent with a package missing.
-                    logger.warn('[SdkInfo] Native SDK Info retrieval failed...something could be wrong with your Sentry installation:');
-                    logger.warn(e);
-                }
+    setupOnce() {
+        // noop — event processing is done in processEvent
+    }
+    async processEvent(event, _hint, _client) {
+        if (this._nativeSdkInfo === null) {
+            try {
+                this._nativeSdkInfo = await NATIVE.fetchNativeSdkInfo();
             }
-            event.platform = event.platform || 'javascript';
-            event.sdk = {
-                ...(event.sdk ?? {}),
-                ...defaultSdkInfo,
-                packages: [...((event.sdk && event.sdk.packages) || []), ...((this._nativeSdkInfo && [this._nativeSdkInfo]) || []), ...defaultSdkInfo.packages]
-            };
-            return event;
-        });
+            catch (e) {
+                debug.warn('[SdkInfo] Native SDK Info retrieval failed...something could be wrong with your Sentry installation:');
+                debug.warn(e);
+            }
+        }
+        event.platform = event.platform || 'javascript';
+        event.sdk = {
+            ...(event.sdk ?? {}),
+            ...defaultSdkInfo,
+            packages: [...((event.sdk && event.sdk.packages) || []), ...((this._nativeSdkInfo && [this._nativeSdkInfo]) || []), ...defaultSdkInfo.packages]
+        };
+        return event;
     }
 }
-/**
- * @inheritDoc
- */
 SdkInfo.id = 'SdkInfo';
 //# sourceMappingURL=sdkinfo.js.map

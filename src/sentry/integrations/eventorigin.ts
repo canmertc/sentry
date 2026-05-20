@@ -1,28 +1,18 @@
-import { EventProcessor, Integration } from '@sentry/types';
+import type { Event, Integration } from '@sentry/core';
 
 /** Default EventOrigin instrumentation */
 export class EventOrigin implements Integration {
-    /**
-   * @inheritDoc
-   */
     public static id: string = 'EventOrigin';
-
-    /**
-   * @inheritDoc
-   */
     public name: string = EventOrigin.id;
 
-    /**
-   * @inheritDoc
-   */
-    public setupOnce(addGlobalEventProcessor: (e: EventProcessor) => void): void {
-        addGlobalEventProcessor((event) => {
-            event.tags = event.tags ?? {};
+    public setupOnce(): void {
+        // noop — event processing is done in processEvent
+    }
 
-            event.tags['event.origin'] = __ANDROID__?'android' : __IOS__ ? 'ios' : 'javascript';
-            event.tags['event.environment'] = 'nativescript';
-
-            return event;
-        });
+    public processEvent(event: Event): Event {
+        event.tags = event.tags ?? {};
+        event.tags['event.origin'] = __ANDROID__ ? 'android' : __IOS__ ? 'ios' : 'javascript';
+        event.tags['event.environment'] = 'nativescript';
+        return event;
     }
 }

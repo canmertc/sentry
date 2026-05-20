@@ -1,5 +1,5 @@
 import { Scope } from '@sentry/core';
-import type { Attachment, Breadcrumb, User } from '@sentry/types';
+import type { Attachment, Breadcrumb, User } from '@sentry/core';
 /**
  * Extends the scope methods to set scope on the Native SDKs
  */

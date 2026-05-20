@@ -1,10 +1,7 @@
-import { type BeforeFinishCallback, type IdleTransaction } from '@sentry/core';
 /**
- * Idle Transaction callback to only sample transactions with child spans.
- * To avoid side effects of other callbacks this should be hooked as the last callback.
+ * @deprecated Transaction utilities were not migrated in this release.
+ * The Sentry v8+ API uses Span instead of Transaction.
+ * Tracing rewrite is planned for a follow-up PR.
  */
-export declare const onlySampleIfChildSpans: BeforeFinishCallback;
-/**
- * Hooks on AppState change to cancel the transaction if the app goes background.
- */
-export declare const cancelInBackground: (transaction: IdleTransaction) => void;
+export declare function cancelInBackground(_tx: unknown): void;
+export declare function onlySampleIfChildSpans(_tx: unknown): void;

@@ -1,16 +1,24 @@
-<!-- ⚠️ This README has been generated from the file(s) "blueprint.md" ⚠️-->[![npm](https://img.shields.io/npm/v/@nativescript-community/sentry.svg)](https://www.npmjs.com/package/@nativescript-community/sentry)
+[![npm](https://img.shields.io/npm/v/@nativescript-community/sentry.svg)](https://www.npmjs.com/package/@nativescript-community/sentry)
 [![npm](https://img.shields.io/npm/dt/@nativescript-community/sentry.svg?label=npm%20downloads)](https://www.npmjs.com/package/@nativescript-community/sentry)
 [![GitHub forks](https://img.shields.io/github/forks/nativescript-community/sentry.svg)](https://github.com/nativescript-community/sentry/network)
 [![GitHub stars](https://img.shields.io/github/stars/nativescript-community/sentry.svg)](https://github.com/nativescript-community/sentry/stargazers)
+
+NativeScript plugin for [Sentry](https://sentry.io) — error monitoring, performance tracing, and structured logs.
+
+Built on **Sentry JS SDK v10** and **Android SDK 8.x**.
 
 
 [](#installation)
 
 # Installation
 
-* `tns plugin add @nativescript-community/sentry`
+```sh
+ns plugin add @nativescript-community/sentry
+```
 
 Be sure to run a new build after adding plugins to avoid any issues.
+
+> **Upgrading from v4.6.x (Sentry SDK v7)?** See the [Migration Guide](#migration-from-sentry-sdk-v7) below.
 
 
 [](#configuration)
@@ -20,11 +28,13 @@ Be sure to run a new build after adding plugins to avoid any issues.
 
 [](#webpack-)
 
-## Webpack 
+## Webpack
 
-You will need to add something like this to your webpack config so that the source maps gets uploaded. I dont set `auth` or `project` in the options as i use a `.sentryclirc` config file.
-* `SOURCEMAP_REL_DIR`: i almost always set it to `../../sourcemaps`
-* `SENTRY_PREFIX`: the default is `app:///`
+You will need to add something like this to your webpack config so that the source maps get uploaded. `auth` and `project` are omitted here as they come from a `.sentryclirc` config file.
+
+* `SOURCEMAP_REL_DIR`: typically set to `../../sourcemaps`
+* `SENTRY_PREFIX`: defaults to `app:///`
+
 ```javascript
 if (!!sentry && !!uploadSentry) {
   config.devtool = false;
@@ -49,7 +59,6 @@ if (!!sentry && !!uploadSentry) {
   }
   config.plugins.push(
       new SentryCliPlugin({
-          release: appVersion,
           urlPrefix: 'app:///',
           rewrite: true,
           release: `${nconfig.id}@${appVersion}+${buildNumber}`,
@@ -61,12 +70,12 @@ if (!!sentry && !!uploadSentry) {
 }
 ```
 
-###debug 
+### Debug mode
 
-For debug mode to work correctly you will need to add this to your webpack (see demo app)
+For debug mode to work correctly you will need to add this to your webpack config (see the demo app):
 
 ```js
-nsWebpack.chainWebpack(config=>{
+nsWebpack.chainWebpack(config => {
     config.entry('bundle').prepend('@nativescript-community/sentry/process');
 });
 ```
@@ -76,33 +85,31 @@ nsWebpack.chainWebpack(config=>{
 
 ## Fastlane
 
-If you use fastlane you can use it to create release and upload dsyms
-To do that you need to install it:
+If you use Fastlane you can create releases and upload dSYMs automatically. Install the plugin:
+
 ```sh
 fastlane add_plugin sentry
 ```
-Also for now you should install `nativescript-set-version` as it is needed to read app version, build number.
+
+Also install `nativescript-set-version` to read the app version and build number:
+
 ```sh
 npm install -D nativescript-set-version
 ```
 
-Now you can setup your `Fastfile`
-* create release 
-```
+Example `Fastfile` steps:
+
+```ruby
+# Create release
 version = ""
 versionCode = ""
-
 Dir.chdir("..") do
-  version  =  sh("./node_modules/.bin/get-version", platform, "version").gsub(/\n/,'')
-  versionCode  =  sh("./node_modules/.bin/get-version", platform, "code").gsub(/\n/,'')
+  version     = sh("./node_modules/.bin/get-version", platform, "version").gsub(/\n/, '')
+  versionCode = sh("./node_modules/.bin/get-version", platform, "code").gsub(/\n/, '')
 end
-sentry_create_release(
-  version: version, # release version to create
-)
-```
+sentry_create_release(version: version)
 
-* upload dsyms
-```
+# Upload dSYMs (iOS)
 sentry_upload_dsym
 ```
 
@@ -111,122 +118,342 @@ sentry_upload_dsym
 
 # Usage in the app
 
+## Basic initialisation
+
 ```typescript
 import * as Sentry from '@nativescript-community/sentry';
 
-const buildNumber = await getBuildNumber();
-const versionName = await getVersionName();
-const buildNumber = await getBuildNumber();
-const appId = await getAppId();
 Sentry.init({
-    dsn: SENTRY_DSN,
-    debug: true,
+    dsn: 'https://<key>@sentry.io/<project>',
+    debug: __DEV__,
     enableAutoPerformanceTracking: true,
 });
 ```
 
+Call `Sentry.init()` as early as possible — ideally before any other application code runs.
 
-[](#reporting-nativescript-errors)
+### Common init options
 
-## Reporting NativeScript errors
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `dsn` | `string` | — | Your Sentry DSN (**required**) |
+| `debug` | `boolean` | `false` | Print SDK debug output |
+| `environment` | `string` | — | e.g. `'production'` / `'staging'` |
+| `release` | `string` | — | Override the release string |
+| `dist` | `string` | — | Override the dist string |
+| `enableNative` | `boolean` | `true` | Enable the native SDK layer |
+| `enableNativeCrashHandling` | `boolean` | `true` | Capture native crashes |
+| `enableAutoSessionTracking` | `boolean` | `true` | Track session health |
+| `enableAutoPerformanceTracking` | `boolean` | `true` | Enable hybrid-mode performance data from the native layer (app-start times, frame tracking). Required for `NativescriptTracing` to receive native measurements. |
+| `attachScreenshot` | `boolean` | `false` | Attach a screenshot to error events |
+| `enableLogs` | `boolean` | `false` | Enable [structured log capture](#structured-logs-new) |
+| `logsOrigin` | `'all' \| 'js' \| 'native'` | `'all'` | Which log origins to capture |
 
-The `onerror` method ensures all unhandled NativeScript errors will be caught by Sentry in production, using a [custom error handler](https://docs.nativescript.org/core-concepts/error-handling).
 
+[](#reporting-errors)
 
+## Reporting errors
 
-[](#reporting-handled-errors)
+### Unhandled errors
 
-## Reporting handled errors
+The SDK automatically captures unhandled NativeScript errors (both JS and native) via a [custom error handler](https://docs.nativescript.org/core-concepts/error-handling). No extra setup is required.
 
-If you would like to send a handled error to Bugsnag, you can pass any Error object to Sentry notify method:
+### Handled errors
+
 ```typescript
 import * as Sentry from '@nativescript-community/sentry';
+
 try {
-  // potentially crashy code
+    // potentially failing code
 } catch (error) {
-  Sentry.captureException(error);
+    Sentry.captureException(error);
 }
 ```
 
-
-[](#reporting-promise-rejections)
-
-## Reporting promise rejections
-
-To report a promise rejection, use notify() as a part of the catch block:
+### Promise rejections
 
 ```typescript
 import * as Sentry from '@nativescript-community/sentry';
-new Promise(function(resolve, reject) {
-  /* potentially failing code */
-})
-.then(function () { /* if the promise is resolved */ })
-.catch(function (error) {
-  Sentry.captureException(error);
-});
+
+someAsyncOperation()
+    .catch((error) => {
+        Sentry.captureException(error);
+    });
 ```
 
 
 [](#sending-diagnostic-data)
 
-## Sending diagnostic data
+## Diagnostic data
 
-### Automatically captured diagnostics
+The SDK automatically attaches:
 
-Bugsnag will automatically capture and attach the following diagnostic data:
-
-* A full stacktrace
-* Battery state
+* Full JavaScript (and native) stack traces
 * Device model and OS version
-* Thread state for all threads
-* Release stage (production, debug, etc)
-* App running duration in the foreground and/or background
-* A device- and vendor-specific identifier
-
+* App version and build number
+* Release stage (production, debug, etc.)
+* Battery state and device orientation
+* A device-specific identifier (when `sendDefaultPii` is enabled)
 
 
 [](#identifying-users)
 
 ## Identifying users
 
-In order to correlate errors with customer reports, or to see a list of users who experienced each error, it is helpful to capture and display user information. Information set on the Bugsnag client is sent with each error report:
-
 ```typescript
-Sentry.setUser({"email": "john.doe@example.com"});
+Sentry.setUser({ id: '42', email: 'john.doe@example.com' });
+
+// Clear user on logout
+Sentry.setUser(null);
 ```
 
 
 [](#logging-breadcrumbs)
 
-## Logging breadcrumbs
+## Breadcrumbs
 
-In order to understand what happened in your application before each crash, it can be helpful to leave short log statements that we call breadcrumbs. The last several breadcrumbs are attached to a crash to help diagnose what events lead to the error.
+Breadcrumbs are short log statements attached to the next event to help diagnose what led up to a crash.
 
-### Automatically captured breadcrumbs
-
-By default, Bugsnag captures common events including:
-
-* Low memory warnings
-* Device rotation (if applicable)
-* Menu presentation
-* Screenshot capture (not the screenshot itself)
-* Undo and redo
-* Table view selection
-*  Window visibility changes
-* Non-fatal errors
-* Log messages (off by default, see configuration options)
-
-### Attaching custom breadcrumbs
-
-To attach additional breadcrumbs, use the leaveBreadcrumb function:
+### Custom breadcrumbs
 
 ```typescript
 Sentry.addBreadcrumb({
     category: 'ui',
-    message: 'load main view',
-    level: 'info'
-  });
+    message: 'User tapped checkout button',
+    level: 'info',
+});
 ```
+
+
+[](#structured-logs-new)
+
+## Structured logs (new in v5)
+
+Sentry v10 introduces **structured logs** — distinct from error events, they appear in the Sentry UI under the **Logs** tab.
+
+### Enable log capture
+
+```typescript
+Sentry.init({
+    dsn: 'https://<key>@sentry.io/<project>',
+    enableLogs: true,
+    // logsOrigin: 'all',  // 'all' | 'js' | 'native' — default: 'all'
+});
+```
+
+When `enableLogs: true` the SDK wraps `console.log/info/warn/error/debug` and forwards each call to Sentry as a structured log entry.
+
+### `logsOrigin` option
+
+| Value | Behaviour |
+|-------|-----------|
+| `'all'` (default) | Captures both JS console calls and native logs |
+| `'js'` | JS console calls only — native layer is not involved |
+| `'native'` | Native logs only — JS console calls are not forwarded |
+
+
+[](#performance-tracing)
+
+## Performance tracing
+
+Add the `NativescriptTracing` integration and provide a routing instrumentation to automatically create navigation spans.
+
+```typescript
+import * as Sentry from '@nativescript-community/sentry';
+import {
+    NativescriptTracing,
+    RoutingInstrumentation,
+} from '@nativescript-community/sentry';
+
+// Create a routing instrumentation for your navigation library
+class AppRouting extends RoutingInstrumentation {
+    public static instrumentationName = 'app-router';
+    public readonly name = AppRouting.instrumentationName;
+
+    public registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute) {
+        super.registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute);
+        // Hook into your navigation events here and call:
+        //   this.onRouteWillChange({ name: routeName })
+    }
+}
+
+const routing = new AppRouting();
+
+Sentry.init({
+    dsn: 'https://<key>@sentry.io/<project>',
+    integrations: [
+        new NativescriptTracing({
+            routingInstrumentation: routing,
+            // idleTimeoutMs: 1000,       // default
+            // finalTimeoutMs: 600_000,   // default
+            // enableAppStartTracking: true,
+            // enableNativeFramesTracking: true,
+            // enableStallTracking: true,
+            // stallThresholdMs: 50,
+            // ignoreEmptyBackNavigationTransactions: true,
+        }),
+    ],
+    tracesSampleRate: 1.0,
+});
+```
+
+### `NativescriptTracingOptions`
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `routingInstrumentation` | `RoutingInstrumentationInstance` | — | Omit to disable automatic navigation tracing |
+| `idleTimeoutMs` | `number` | `1000` | Time (ms) to wait after last child span before auto-finishing |
+| `finalTimeoutMs` | `number` | `600_000` | Hard deadline (ms) after which the span is forcefully finished |
+| `enableAppStartTracking` | `boolean` | `true` | Attach native app-start time to the first navigation span |
+| `enableNativeFramesTracking` | `boolean` | `true` | Attach slow/frozen frame counts via the native layer |
+| `enableStallTracking` | `boolean` | `true` | Measure JS event-loop stalls and attach as span measurements |
+| `stallThresholdMs` | `number` | `50` | Minimum delay (ms) before an event-loop iteration counts as a stall |
+| `enableUserInteractionTracing` | `boolean` | `false` | Enable [user interaction spans](#user-interaction-tracing) |
+| `ignoreEmptyBackNavigationTransactions` | `boolean` | `true` | Drop back-navigation spans with no child spans (reduces noise) |
+| `beforeNavigate` | `(ctx) => ctx \| null` | identity | Modify or drop navigation span options before the span starts |
+
+### Manual navigation spans
+
+If you do not use a routing instrumentation (or want finer control), start navigation spans yourself:
+
+```typescript
+import { startIdleNavigationSpan } from '@nativescript-community/sentry';
+
+frame.on('navigated', (args) => {
+    startIdleNavigationSpan({ name: args.entry.moduleName });
+});
+```
+
+### Event-loop stall measurements
+
+When `enableStallTracking: true` (the default), three measurements are attached to every navigation span:
+
+| Measurement | Unit | Description |
+|-------------|------|-------------|
+| `stall_count` | — | Number of event-loop stalls detected |
+| `stall_total_time` | ms | Total cumulative stall time |
+| `stall_longest_time` | ms | Duration of the longest single stall |
+
+A stall is counted when a `setTimeout` callback fires more than `stallThresholdMs` ms late.
+
+You can also use `StallTrackingInstrumentation` directly to attach stall measurements to any span, including user interaction spans:
+
+```typescript
+import { StallTrackingInstrumentation } from '@nativescript-community/sentry';
+import { getClient } from '@sentry/core';
+
+const stallTracking = new StallTrackingInstrumentation({ minimumStallThreshold: 50 });
+
+// After starting a span:
+stallTracking.trackSpan(getClient(), mySpan);
+```
+
+
+[](#user-interaction-tracing)
+
+### User interaction tracing
+
+When `enableUserInteractionTracing: true`, call `startUserInteractionSpan` on the `NativescriptTracing` integration instance to start an idle transaction for a button tap or any other UI interaction. The span is named `<currentRoute>.<elementId>` in Sentry.
+
+```typescript
+import { getClient } from '@sentry/core';
+import { NativescriptTracing } from '@nativescript-community/sentry';
+
+// In a tap / gesture handler:
+function onCheckoutTapped() {
+    const tracing = getClient()?.getIntegrationByName<NativescriptTracing>('NativescriptTracing');
+    const span = tracing?.startUserInteractionSpan({
+        elementId: 'checkout-button', // unique ID for the element on this screen
+        op: 'ui.action.click',
+    });
+
+    // Any spans started while this span is active become its children.
+    // The span auto-finishes after idleTimeoutMs of no child activity.
+}
+```
+
+The `op` value is typically one of:
+
+| Value | When to use |
+|-------|-------------|
+| `'ui.action'` | Generic interaction |
+| `'ui.action.click'` | Tap / button press |
+| `'ui.action.swipe'` | Swipe gesture |
+
+Requires `routingInstrumentation` to be configured so the current route name is known when the span is created. Stall measurements are attached automatically when `enableStallTracking: true`.
+
+[](#migration-from-sentry-sdk-v7)
+
+## Migration from Sentry SDK v7
+
+This version upgrades the underlying Sentry JS SDK from **v7** to **v10** and the Android native SDK from **7.x** to **8.x**. Most of the changes are internal, but there are a few user-facing breaking changes.
+
+### Removed packages
+
+The following packages were merged into `@sentry/core` in v8 and no longer exist as separate packages. Remove them from your `package.json` if you imported from them directly:
+
+- `@sentry/hub` — use `getClient()`, `getCurrentScope()`, `getGlobalScope()`, `getIsolationScope()` from `@sentry/core`
+- `@sentry/tracing` — use `startSpan()`, `startInactiveSpan()` from `@sentry/core`
+- `@sentry/integrations` — integrations now live in `@sentry/core` or `@sentry/browser`
+- `@sentry/types` — types are re-exported from `@sentry/core`
+- `@sentry/utils` — utilities are re-exported from `@sentry/core`
+
+### Hub is gone
+
+```typescript
+// v7
+import { getCurrentHub } from '@sentry/hub';
+const client = getCurrentHub().getClient();
+
+// v10
+import { getClient } from '@sentry/core';
+const client = getClient();
+```
+
+```typescript
+// v7
+import { Hub, makeMain } from '@sentry/hub';
+
+// v10 — no Hub; use scope APIs directly
+import { getCurrentScope, getGlobalScope, withScope } from '@sentry/core';
+```
+
+### Transactions → Spans
+
+`startTransaction()` and the `Transaction` class are removed. Use the span APIs instead:
+
+```typescript
+// v7
+const transaction = Sentry.startTransaction({ name: 'my-operation' });
+transaction.finish();
+
+// v10
+import { startSpan } from '@sentry/core';
+startSpan({ name: 'my-operation' }, (span) => {
+    // work here
+});
+```
+
+### `setMeasurement` is now a standalone function
+
+```typescript
+// v7
+transaction.setMeasurement('lcp', 200, 'millisecond');
+
+// v10
+import { setMeasurement } from '@sentry/core';
+setMeasurement('lcp', 200, 'millisecond', span);
+```
+
+### Removed tracing options
+
+The following `NativescriptTracingOptions` fields were removed or renamed:
+
+| Removed | Replacement |
+|---------|-------------|
+| `traceFetch` / `traceXHR` | Use `httpClientIntegration` from `@sentry/browser` |
+
+`enableStallTracking` and `enableUserInteractionTracing` are both still available.
 
 
 [](#demos-and-development)

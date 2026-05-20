@@ -1,4 +1,3 @@
-import { TransactionContext } from '@sentry/types';
 export interface RouteChangeContextData {
     previousRoute?: {
         [key: string]: unknown;
@@ -10,4 +9,4 @@ export interface RouteChangeContextData {
         hasBeenSeen: boolean;
     };
 }
-export type BeforeNavigate = (context: TransactionContext) => TransactionContext;
+export type BeforeNavigate = (context: any) => any;

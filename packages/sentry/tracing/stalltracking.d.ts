@@ -1,92 +1,53 @@
-import { IdleTransaction, Transaction } from '@sentry/tracing';
-import { MeasurementUnit, Measurements } from '@sentry/types';
-export interface StallMeasurements extends Measurements {
-    'stall_count': {
-        value: number;
-        unit: MeasurementUnit;
-    };
-    'stall_total_time': {
-        value: number;
-        unit: MeasurementUnit;
-    };
-    'stall_longest_time': {
-        value: number;
-        unit: MeasurementUnit;
-    };
-}
+import type { Client, Span } from '@sentry/core';
 export interface StallTrackingOptions {
     /**
-   * How long in milliseconds an event loop iteration can be delayed for before being considered a "stall."
-   * @default 100
-   */
+     * How long in ms an event loop iteration can be delayed before being considered a stall.
+     * @default 50
+     */
     minimumStallThreshold: number;
 }
 /**
- * Stall measurement tracker inspired by the `JSEventLoopWatchdog` used internally in React Native:
- * https://github.com/facebook/react-native/blob/006f5afe120c290a37cf6ff896748fbc062bf7ed/Libraries/Interaction/JSEventLoopWatchdog.js
+ * Tracks JavaScript event loop stalls and attaches them as measurements to
+ * navigation spans.
  *
- * However, we modified the interval implementation to instead have a fixed loop timeout interval of `LOOP_TIMEOUT_INTERVAL_MS`.
- * We then would consider that iteration a stall when the total time for that interval to run is greater than `LOOP_TIMEOUT_INTERVAL_MS + minimumStallThreshold`
+ * The algorithm is identical to the one that was in v7: a `setTimeout` loop
+ * fires every `LOOP_TIMEOUT_INTERVAL_MS`. If the actual elapsed time exceeds
+ * `LOOP_TIMEOUT_INTERVAL_MS + minimumStallThreshold`, the excess is counted as
+ * a stall.
+ *
+ * Measurements attached per span:
+ *   - `stall_count`        — number of stalls
+ *   - `stall_total_time`   — total stall duration in ms
+ *   - `stall_longest_time` — longest single stall in ms
  */
 export declare class StallTrackingInstrumentation {
     isTracking: boolean;
-    private _minimumStallThreshold;
-    /** Total amount of time of all stalls that occurred during the current tracking session */
-    private _totalStallTime;
-    /** Total number of stalls that occurred during the current tracking session */
+    private readonly _minimumStallThreshold;
     private _stallCount;
-    /** The last timestamp the iteration ran in milliseconds */
+    private _totalStallTime;
     private _lastIntervalMs;
     private _timeout;
-    private _statsByTransaction;
+    /**
+     * Stats snapshot taken when each span started, keyed by the navigation
+     * root span. We also store the "last child end" snapshot for trimEnd spans.
+     */
+    private _statsBySpan;
     constructor(options?: StallTrackingOptions);
     /**
-   * @inheritDoc
-   * Not used for this integration. Instead call `registerTransactionStart` to start tracking.
-   */
-    setupOnce(): void;
-    /**
-   * Register a transaction as started. Starts stall tracking if not already running.
-   * @returns A finish method that returns the stall measurements.
-   */
-    onTransactionStart(transaction: Transaction): void;
-    /**
-   * Logs a transaction as finished.
-   * Stops stall tracking if no more transactions are running.
-   * @returns The stall measurements
-   */
-    onTransactionFinish(transaction: Transaction | IdleTransaction, passedEndTimestamp?: number): void;
-    /**
-   * Logs the finish time of the span for use in `trimEnd: true` transactions.
-   */
-    private _markSpanFinish;
-    /**
-   * Get the current stats for a transaction at a given time.
-   */
-    private _getCurrentStats;
-    /**
-   * Start tracking stalls
-   */
+     * Attach stall tracking to a navigation span.
+     *
+     * Call this right after `startIdleNavigationSpan()` returns. Pass the same
+     * `client` that was obtained via `getClient()`.
+     *
+     * Stall measurements are attached to `span` automatically when it ends.
+     */
+    trackSpan(client: Client, span: Span): void;
+    private _finalizeSpan;
+    private _currentStats;
     private _startTracking;
-    /**
-   * Stops the stall tracking interval and calls reset().
-   */
     private _stopTracking;
-    /**
-   * Will stop tracking if there are no more transactions.
-   */
-    private _shouldStopTracking;
-    /**
-   * Clears all the collected stats
-   */
-    private _reset;
-    /**
-   * Iteration of the stall tracking interval. Measures how long the timer strayed from its expected time of running, and how
-   * long the stall is for.
-   */
+    private _stopTrackingIfIdle;
+    private _scheduleIteration;
     private _iteration;
-    /**
-   * Deletes leaked transactions (Earliest transactions when we have more than MAX_RUNNING_TRANSACTIONS transactions.)
-   */
-    private _flushLeakedTransactions;
+    private _evictLeakedSpans;
 }

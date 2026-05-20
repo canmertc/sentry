@@ -1,15 +1,15 @@
 import { createArrayBuffer, pointsFromBuffer } from '@nativescript-community/arraybuffers';
 import { Application, Trace, Utils } from '@nativescript/core';
 import { dataSerialize } from '@nativescript/core/utils/native-helper';
-import { BaseEnvelopeItemHeaders, Breadcrumb, Envelope, EnvelopeItem, Event, SeverityLevel, User } from '@sentry/types';
-import { SentryError } from '@sentry/utils';
+import { BaseEnvelopeItemHeaders, Breadcrumb, Envelope, EnvelopeItem, Event, SeverityLevel, User } from '@sentry/core';
+import { SentryError } from '@sentry/core';
 import { parseErrorStack } from './integrations/debugsymbolicator';
 import { isHardCrash } from './misc';
 import { NativescriptOptions } from './options';
 import { utf8ToBytes } from './vendor';
 import { SDK_NAME } from './version';
 import { CLog, CLogTypes } from '.';
-import { rewriteFrameIntegration } from './integrations/default';
+import { frameIteratee } from './integrations/default';
 import { splitObject } from './utils/object';
 
 enum JavaType {
@@ -328,17 +328,21 @@ export namespace NATIVE {
     function addPackages(event: io.sentry.SentryEvent, sdk: io.sentry.protocol.SdkVersion) {
         const eventSdk = event.getSdk();
         if (eventSdk && sdk && eventSdk.getName() === SDK_NAME) {
-            const sentryPackages = sdk.getPackages();
-            if (sentryPackages != null) {
-                for (let index = 0; index < sentryPackages.size(); index++) {
-                    const sentryPackage = sentryPackages.get(index);
-                    eventSdk.addPackage(sentryPackage.getName(), sentryPackage.getVersion());
+            if (typeof (sdk as any).getPackages === 'function') {
+                const sentryPackages = sdk.getPackages();
+                if (sentryPackages != null) {
+                    for (let index = 0; index < sentryPackages.size(); index++) {
+                        const sentryPackage = sentryPackages.get(index);
+                        eventSdk.addPackage(sentryPackage.getName(), sentryPackage.getVersion());
+                    }
                 }
             }
-            const integrations = sdk.getIntegrations();
-            if (integrations != null) {
-                for (let index = 0; index < integrations.size(); index++) {
-                    eventSdk.addIntegration(integrations.get(index));
+            if (typeof (sdk as any).getIntegrations === 'function') {
+                const integrations = sdk.getIntegrations();
+                if (integrations != null) {
+                    for (let index = 0; index < integrations.size(); index++) {
+                        eventSdk.addIntegration(integrations.get(index));
+                    }
                 }
             }
             event.setSdk(eventSdk);
@@ -578,7 +582,7 @@ export namespace NATIVE {
                                                             const jsStackTrace: string = throwable.getIncomingStackTrace?.();
                                                             if (jsStackTrace) {
                                                                 const stack = parseErrorStack({ stack: 'at ' + jsStackTrace } as any).reverse();
-                                                                stack.forEach((frame) => rewriteFrameIntegration._iteratee(frame));
+                                                                stack.forEach((frame) => frameIteratee && frameIteratee(frame));
                                                                 addJavascriptExceptionInterface(event, 'Error', throwable.getMessage(), stack.reverse());
                                                             }
                                                         }
@@ -965,6 +969,44 @@ export namespace NATIVE {
                 scope.setContexts(key, dataSerialize(context, true));
             }
         });
+    }
+
+    function nativeLogLevel(level: SeverityLevel) {
+        switch (level) {
+            case 'fatal':
+                return io.sentry.SentryLevel.FATAL;
+            case 'warning':
+                return io.sentry.SentryLevel.WARNING;
+            case 'info':
+            case 'log':
+                return io.sentry.SentryLevel.INFO;
+            case 'debug':
+                return io.sentry.SentryLevel.DEBUG;
+            default:
+                return io.sentry.SentryLevel.ERROR;
+        }
+    }
+
+    export function captureLog(level: SeverityLevel, message: string, attributes?: Record<string, unknown>): void {
+        if (!enableNative) {
+            return;
+        }
+        try {
+            // Sentry Android SDK 8.x structured log support
+            (io.sentry.Sentry as any).logger().log(nativeLogLevel(level), message);
+        } catch (_e) {
+            // Structured log API not available, fall back to breadcrumb
+            runOnScope((scope) => {
+                const breadcrumb = new io.sentry.Breadcrumb();
+                breadcrumb.setMessage(message);
+                breadcrumb.setLevel(nativeLogLevel(level));
+                breadcrumb.setCategory('sentry.log');
+                if (attributes) {
+                    Object.keys(attributes).forEach((key) => breadcrumb.setData(key, String(attributes[key])));
+                }
+                scope.addBreadcrumb(breadcrumb);
+            });
+        }
     }
 
     export async function crashedLastRun() {

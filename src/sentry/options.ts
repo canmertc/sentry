@@ -1,8 +1,9 @@
-import { BrowserTransportOptions } from '@sentry/browser/types/transports/types';
-// import { ProfilerProps } from '@sentry/react/types/profiler';
-import { ClientOptions, Options } from '@sentry/types';
-import { CaptureContext } from '@sentry/types/types/scope';
+import type { makeFetchTransport } from '@sentry/browser';
+import type { ClientOptions, Options } from '@sentry/core';
 import { NativescriptErrorHandlersOptions } from './integrations/nativescripterrorhandlers';
+
+// Derive BrowserTransportOptions from the makeFetchTransport function signature
+type BrowserTransportOptions = Parameters<typeof makeFetchTransport>[0];
 
 /**
  * Configuration options for the Sentry Nativescript SDK.
@@ -87,17 +88,9 @@ export interface BaseNativescriptOptions {
      * See the following link for more information and possible restrictions:
      * https://docs.sentry.io/platforms/apple/guides/ios/configuration/out-of-memory/
      *
-     * Renamed from `enableOutOfMemoryTracking` in v5.
-     *
      * @default true
      */
     enableWatchdogTerminationTracking?: boolean;
-
-    /**
-     * Set data to the inital scope
-     * @deprecated Use `Sentry.configureScope(...)`
-     */
-    // initialScope?: CaptureContext;
 
     /**
      * The max cache items for capping the number of envelopes.
@@ -173,14 +166,32 @@ export interface BaseNativescriptOptions {
     /**
      * This option changes the default Spotlight Sidecar URL.
      *
-     * By default, the SDK expects the Sidecar to be running
-     * on the same host as React Native Metro Dev Server.
-     *
      * More details: https://spotlightjs.com/
      *
      * @default "http://localhost:8969/stream"
      */
     spotlightSidecarUrl?: string;
+
+    /**
+     * When enabled, Sentry captures structured logs from the application.
+     * These appear in the Sentry UI under the "Logs" section (distinct from error events).
+     *
+     * Requires Sentry SDK v10+.
+     *
+     * @default false
+     */
+    enableLogs?: boolean;
+
+    /**
+     * Controls which log origins are captured when `enableLogs` is true.
+     *
+     * - `'all'` (default): captures both JavaScript console calls and native logs
+     * - `'js'`: only captures JavaScript console calls
+     * - `'native'`: only captures native (Android/iOS) logs
+     *
+     * @default 'all'
+     */
+    logsOrigin?: 'all' | 'js' | 'native';
 }
 
 export interface ReactNativeTransportOptions extends BrowserTransportOptions {
@@ -191,10 +202,8 @@ export interface ReactNativeTransportOptions extends BrowserTransportOptions {
 }
 
 /**
- * Configuration options for the Sentry ReactNative SDK.
- * @see ReactNativeFrontend for more information.
+ * Configuration options for the Sentry NativeScript SDK.
  */
-
 export interface NativescriptOptions extends Options<BrowserTransportOptions>, BaseNativescriptOptions, NativescriptErrorHandlersOptions {
     headers?: { [k: string]: string };
     /**
@@ -216,9 +225,4 @@ export interface NativescriptOptions extends Options<BrowserTransportOptions>, B
 
 export interface NativescriptClientOptions extends ClientOptions<BrowserTransportOptions>, BaseNativescriptOptions {}
 
-export interface NativescriptWrapperOptions {
-    /** Props for the root React profiler */
-    // profilerProps?: ProfilerProps;
-    /** Props for the root touch event boundary */
-    // touchEventBoundaryProps?: TouchEventBoundaryProps;
-}
+export interface NativescriptWrapperOptions {}

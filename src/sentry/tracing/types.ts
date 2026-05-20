@@ -1,16 +1,3 @@
-import { TransactionContext } from '@sentry/types';
-
-// export interface ReactNavigationRoute {
-//     name: string;
-//     key: string;
-//     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-//     params: Record<string, any>;
-// }
-
-// export interface ReactNavigationCurrentRoute extends ReactNavigationRoute {
-//     hasBeenSeen: boolean;
-// }
-
 export interface RouteChangeContextData {
     previousRoute?: {
         [key: string]: unknown;
@@ -23,14 +10,5 @@ export interface RouteChangeContextData {
     };
 }
 
-// export interface ReactNavigationTransactionContext extends TransactionContext {
-//     tags: {
-//         'routing.instrumentation': string;
-//         'routing.route.name': string;
-//     };
-//     data: RouteChangeContextData;
-// }
-
-export type BeforeNavigate = (
-    context: TransactionContext
-) => TransactionContext;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type BeforeNavigate = (context: any) => any;

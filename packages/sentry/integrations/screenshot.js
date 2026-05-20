@@ -2,9 +2,6 @@ import { NATIVE } from '../wrapper';
 /** Adds screenshots to error events */
 export class Screenshot {
     constructor() {
-        /**
-         * @inheritDoc
-         */
         this.name = Screenshot.id;
     }
     /**
@@ -20,14 +17,9 @@ export class Screenshot {
         }
         return hint;
     }
-    /**
-     * @inheritDoc
-     */
-    // eslint-disable-next-line @typescript-eslint/no-empty-function
-    setupOnce() { }
+    setupOnce() {
+        // noop
+    }
 }
-/**
- * @inheritDoc
- */
 Screenshot.id = 'Screenshot';
 //# sourceMappingURL=screenshot.js.map

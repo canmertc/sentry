@@ -1,4 +1,4 @@
-import { logger } from '@sentry/utils';
+import { debug as logger } from '@sentry/core';
 
 import { NativescriptOptions } from '../options';
 

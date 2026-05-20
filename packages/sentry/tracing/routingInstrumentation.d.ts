@@ -1,51 +1,51 @@
-import { Hub } from '@sentry/hub';
-import { Transaction, TransactionContext } from '@sentry/types';
-import { BeforeNavigate } from './types';
-export type TransactionCreator = (context: TransactionContext) => Transaction | undefined;
-export type OnConfirmRoute = (context: TransactionContext) => void;
+import type { BeforeNavigate } from './types';
+export type TransactionCreator = (context: any) => unknown | undefined;
+export type OnConfirmRoute = (context: any) => void;
+/**
+ * Interface that routing instrumentation implementations must satisfy.
+ *
+ * Implement this and pass an instance as `routingInstrumentation` in `NativescriptTracing`
+ * options to get automatic navigation performance tracing.
+ */
 export interface RoutingInstrumentationInstance {
-    /**
-     * Name of the routing instrumentation
-     */
     readonly name: string;
-    /**
-   * Registers a listener that's called on every route change with a `TransactionContext`.
-   *
-   * Do not overwrite this unless you know what you are doing.
-   *
-   * @param listener A `RouteListener`
-   * @param beforeNavigate BeforeNavigate
-   * @param inConfirmRoute OnConfirmRoute
-   */
     registerRoutingInstrumentation(listener: TransactionCreator, beforeNavigate: BeforeNavigate, onConfirmRoute: OnConfirmRoute): void;
-    /**
-   * To be called when the route changes, BEFORE the new route mounts.
-   * If this is called after a route mounts the child spans will not be correctly attached.
-   *
-   * @param context A `TransactionContext` used to initialize the transaction.
-   */
-    onRouteWillChange(context: TransactionContext): Transaction | undefined;
+    onRouteWillChange(context: any): unknown | undefined;
 }
 /**
- * Base Routing Instrumentation. Can be used by users to manually instrument custom routers.
- * Pass this to the tracing integration, and call `onRouteWillChange` every time before a route changes.
+ * Base routing instrumentation class. Extend this to build a routing instrumentation
+ * for a specific NativeScript navigation library.
+ *
+ * @example
+ * ```ts
+ * class MyRoutingInstrumentation extends RoutingInstrumentation {
+ *     public static instrumentationName = 'my-router';
+ *     public readonly name = MyRoutingInstrumentation.instrumentationName;
+ *
+ *     public registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute) {
+ *         super.registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute);
+ *         // hook into your navigation library here and call this.onRouteWillChange(context)
+ *     }
+ * }
+ * ```
  */
 export declare class RoutingInstrumentation implements RoutingInstrumentationInstance {
     static instrumentationName: string;
     readonly name: string;
-    protected _getCurrentHub?: () => Hub;
     protected _beforeNavigate?: BeforeNavigate;
     protected _onConfirmRoute?: OnConfirmRoute;
     protected _tracingListener?: TransactionCreator;
-    /** @inheritdoc */
     registerRoutingInstrumentation(listener: TransactionCreator, beforeNavigate: BeforeNavigate, onConfirmRoute: OnConfirmRoute): void;
-    /** @inheritdoc */
-    onRouteWillChange(context: TransactionContext): Transaction | undefined;
+    /**
+     * Call this when a route change is about to happen.
+     * `NativescriptTracing` will start an idle span for the navigation.
+     */
+    onRouteWillChange(context: any): unknown | undefined;
 }
 /**
- * Internal base routing instrumentation where `_onConfirmRoute` is not called in onRouteWillChange
+ * Routing instrumentation variant that does NOT call `onConfirmRoute` automatically.
+ * Use this when you want full control over when the route is confirmed.
  */
 export declare class InternalRoutingInstrumentation extends RoutingInstrumentation {
-    /** @inheritdoc */
-    onRouteWillChange(context: TransactionContext): Transaction | undefined;
+    onRouteWillChange(context: any): unknown | undefined;
 }

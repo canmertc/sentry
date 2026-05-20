@@ -1,36 +1,37 @@
-export { Breadcrumb, Request, SdkInfo, Event, Exception, StackFrame, Stacktrace, Thread, User } from '@sentry/types';
+export type { Breadcrumb, SdkInfo, Event, Exception, StackFrame, Stacktrace, Thread, User } from '@sentry/core';
 
 export {
-    addGlobalEventProcessor,
+    addEventProcessor,
     addBreadcrumb,
     captureException,
     captureEvent,
     captureMessage,
-    getHubFromCarrier,
-    getCurrentHub,
-    Hub,
-    Scope,
+    getClient,
+    getCurrentScope,
+    getGlobalScope,
+    getIsolationScope,
     setContext,
     setExtra,
     setExtras,
     setTag,
     setTags,
     setUser,
-    startTransaction
+    startSpan,
+    startInactiveSpan,
+    startSpanManual,
+    getActiveSpan,
+    getRootSpan,
+    withActiveSpan,
+    suppressTracing,
+    spanToJSON,
+    spanIsSampled,
+    setMeasurement,
+    addIntegration,
+    lastEventId,
 } from '@sentry/core';
 
 import { _addTracingExtensions } from './tracing/addTracingExtensions';
 _addTracingExtensions();
-
-// export {
-//     Integrations as BrowserIntegrations,
-//     ErrorBoundary,
-//     withErrorBoundary,
-//     createReduxEnhancer,
-//     Profiler,
-//     useProfiler,
-//     withProfiler,
-// } from '@sentry/react';
 
 import * as Integrations from './integrations';
 import { SDK_NAME, SDK_VERSION } from './version';
@@ -38,19 +39,15 @@ import { Trace } from '@nativescript/core';
 export { NativescriptOptions } from './options';
 export { NativescriptClient } from './client';
 
-export { init, setDist, setRelease, nativeCrash, flush, close, captureUserFeedback, withScope, crashedLastRun } from './sdk';
-// export { TouchEventBoundary, withTouchEventBoundary } from './touchevents';
+export { init, setDist, setRelease, nativeCrash, flush, close, captureUserFeedback, withScope, crashedLastRun, logger } from './sdk';
 
 export {
-    NativescriptTracing
-    //     ReactNavigationV4Instrumentation,
-    //     // eslint-disable-next-line deprecation/deprecation
-    //     ReactNavigationV5Instrumentation,
-    //     ReactNavigationInstrumentation,
-    //     NativescriptNavigationInstrumentation,
-    //     RoutingInstrumentation,
-    //     ReactNavigationTransactionContext,
+    NativescriptTracing,
+    RoutingInstrumentation,
+    InternalRoutingInstrumentation,
+    startIdleNavigationSpan,
 } from './tracing';
+export type { NativescriptTracingOptions, RoutingInstrumentationInstance } from './tracing';
 
 export { Integrations, SDK_NAME, SDK_VERSION };
 

@@ -1,18 +1,10 @@
-import { EventHint, Integration } from '@sentry/types';
-import { resolvedSyncPromise } from '@sentry/utils';
+import type { EventHint, Integration } from '@sentry/core';
 
 import { NATIVE } from '../wrapper';
 
 /** Adds screenshots to error events */
 export class Screenshot implements Integration {
-    /**
-     * @inheritDoc
-     */
     public static id: string = 'Screenshot';
-
-    /**
-     * @inheritDoc
-     */
     public name: string = Screenshot.id;
 
     /**
@@ -30,9 +22,7 @@ export class Screenshot implements Integration {
         return hint;
     }
 
-    /**
-     * @inheritDoc
-     */
-    // eslint-disable-next-line @typescript-eslint/no-empty-function
-    public setupOnce(): void {}
+    public setupOnce(): void {
+        // noop
+    }
 }

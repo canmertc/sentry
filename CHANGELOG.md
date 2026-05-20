@@ -3,6 +3,42 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## UNRELEASED
+
+### Breaking Changes
+
+* **deps:** upgrade Sentry JS SDK from v7 to **v10** (`@sentry/core` 10.x, `@sentry/browser` 10.x)
+* **deps:** upgrade Android native Sentry SDK from 7.22.6 to **8.37.1**
+* The separate packages `@sentry/hub`, `@sentry/tracing`, `@sentry/integrations`, `@sentry/types`, and `@sentry/utils` no longer exist — all APIs are now re-exported from `@sentry/core`
+* The `Hub` class and `makeMain()` are removed; use `getClient()`, `getCurrentScope()`, `getGlobalScope()`, and `getIsolationScope()` from `@sentry/core` instead
+* `startTransaction()` and the `Transaction` class are removed; use `startSpan()` / `startInactiveSpan()` from `@sentry/core`
+* `transaction.setMeasurement()` is removed; use the standalone `setMeasurement(name, value, unit, span)` from `@sentry/core`
+* `NativescriptTracingOptions`: `enableUserInteractionTracing` and `traceFetch`/`traceXHR` options removed
+
+### Features
+
+* **logs:** add `enableLogs` option — captures `console.log/info/warn/error/debug` as Sentry structured logs (visible in the Sentry UI under the **Logs** tab); requires Sentry SDK v10+
+* **logs:** add `logsOrigin` option (`'all'` | `'js'` | `'native'`) to control which log sources are captured
+* **tracing:** restore and rewrite navigation tracing for Sentry SDK v10 using `startIdleSpan` + `client.on('spanStart'/'spanEnd')` event hooks
+* **tracing:** export `startIdleNavigationSpan(options, { idleTimeout, finalTimeout })` for apps that manage navigation manually (i.e., without a `routingInstrumentation`)
+* **tracing:** restore `enableStallTracking` option (default `true`) — measures JS event-loop stalls and attaches `stall_count`, `stall_total_time`, `stall_longest_time` measurements to each navigation span
+* **tracing:** add `stallThresholdMs` option (default `50`) to tune the stall detection sensitivity
+* **tracing:** export `StallTrackingInstrumentation` and `StallTrackingOptions` for manual use on arbitrary spans
+* **tracing:** export `InternalRoutingInstrumentation` — a `RoutingInstrumentation` variant that does not auto-confirm routes, giving full control over when `onConfirmRoute` is called
+* **tracing:** restore `enableUserInteractionTracing` option (default `false`) — call `NativescriptTracing.startUserInteractionSpan({ elementId, op })` to start an idle transaction for a tap or gesture; span is named `<currentRoute>.<elementId>` and stall measurements are attached automatically when `enableStallTracking` is enabled
+
+### Bug Fixes
+
+* **integrations:** migrate all integration classes from the v7 `setupOnce(addGlobalEventProcessor, getCurrentHub)` signature to the v10 `setupOnce()` + `processEvent(event, hint, client)` pattern
+* **client:** fix structured logs never being flushed — added `_INTERNAL_flushLogsBuffer` hooks on `flush` and `afterCaptureLog` client events
+* **client:** fix `logsOrigin: 'native'` not preventing JS-side log capture — `enableLogs` is now set to `false` before `super()` is called when `logsOrigin` is `'native'`
+* **integrations:** replace custom `ConsoleInstrumentation` class with the official `consoleLoggingIntegration()` from `@sentry/core`
+* **integrations:** import `httpClientIntegration` from `@sentry/browser` (not `@sentry/core`) — aligns with the official React Native SDK
+* **integrations:** fix `eventFromUnknownInput` call — updated to new v10 signature `(client, stackParser, error, hint)`
+* **transport:** remove `textEncoder` from `BrowserTransportOptions` (field removed in v10)
+* **tracing:** `ignoreEmptyBackNavigationTransactions` now correctly drops back-navigation spans with no child spans using `getSpanDescendants`
+* **tracing:** app-start child span is now created with `startInactiveSpan({ parentSpan: span })` instead of the removed `transaction.startChild()`
+
 ## [4.6.45](https://github.com/nativescript-community/sentry/compare/v4.6.44...v4.6.45) (2025-12-05)
 
 ### Bug Fixes

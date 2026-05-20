@@ -1,4 +1,4 @@
-import {
+import type {
     Attachment,
     AttachmentItem,
     BaseEnvelopeItemHeaders,
@@ -8,14 +8,13 @@ import {
     Event,
     EventItem,
     Package,
+    Scope,
     SessionItem,
     SeverityLevel,
     User,
     UserFeedbackItem
-} from '@sentry/types';
+} from '@sentry/core';
 import { NativescriptOptions } from './options';
-import { SentryError, logger } from '@sentry/utils';
-import { Hub, Scope } from '@sentry/core';
 
 export interface NativeAppStartResponse {
     isColdStart: boolean;
@@ -119,9 +118,15 @@ export namespace NATIVE {
 
     function setContext(key: string, context: { [key: string]: any } | null);
 
-    function withScope(callback: (scope: Scope) => void): ReturnType<Hub['withScope']>;
+    function withScope(callback: (scope: Scope) => void): void;
 
     function utf8ToBytes(str: string): Uint8Array;
 
     function captureScreenshot(fileName?: string): NativeScreenshot[];
+
+    /**
+     * Capture a log entry via the native Sentry SDK.
+     * Used when logsOrigin is 'native' or 'all'.
+     */
+    function captureLog(level: SeverityLevel, message: string, attributes?: Record<string, unknown>): void;
 }

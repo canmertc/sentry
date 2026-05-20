@@ -57,9 +57,9 @@ export class NativescriptScope extends Scope {
             level: breadcrumb.level || DEFAULT_BREADCRUMB_LEVEL,
             data: breadcrumb.data ? convertToNormalizedObject(breadcrumb.data) : undefined
         };
-        super.addBreadcrumb(mergedBreadcrumb, maxBreadcrumbs);
-        const finalBreadcrumb = this._breadcrumbs[this._breadcrumbs.length - 1];
-        NATIVE.addBreadcrumb(finalBreadcrumb);
+        // super.addBreadcrumb(mergedBreadcrumb, maxBreadcrumbs);
+        // const finalBreadcrumb = this._breadcrumbs[this._breadcrumbs.length - 1];
+        NATIVE.addBreadcrumb(mergedBreadcrumb);
         return this;
     }
     /**

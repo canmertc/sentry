@@ -1,22 +1,12 @@
-export { NativescriptTracing } from './nstracing';
+export { NativescriptTracing, startIdleNavigationSpan } from './nstracing';
 
 export {
     RoutingInstrumentation,
-    RoutingInstrumentationInstance,
+    InternalRoutingInstrumentation,
 } from './routingInstrumentation';
 
-// export {
-//     ReactNavigationInstrumentation,
-//     // eslint-disable-next-line deprecation/deprecation
-//     ReactNavigationV5Instrumentation,
-// } from './reactnavigation';
-// export { ReactNavigationV4Instrumentation } from './reactnavigationv4';
-// export { NativescriptNavigationInstrumentation } from './reactnativenavigation';
+export { StallTrackingInstrumentation } from './stalltracking';
+export type { StallTrackingOptions } from './stalltracking';
 
-// export {
-//     ReactNavigationCurrentRoute,
-//     ReactNavigationRoute,
-//     ReactNavigationTransactionContext,
-// } from './types';
-
-// export { NativescriptProfiler } from './reactnativeprofiler';
+export type { RoutingInstrumentationInstance } from './routingInstrumentation';
+export type { NativescriptTracingOptions } from './nstracing';

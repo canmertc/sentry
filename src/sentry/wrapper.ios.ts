@@ -1,10 +1,10 @@
-import { BaseEnvelopeItemHeaders, Breadcrumb, Envelope, EnvelopeItem, Event, SeverityLevel, User } from '@sentry/types';
-import { SentryError, logger } from '@sentry/utils';
+import { BaseEnvelopeItemHeaders, Breadcrumb, Envelope, EnvelopeItem, Event, SeverityLevel, User } from '@sentry/core';
+import { SentryError, debug as logger } from '@sentry/core';
 import { parseErrorStack } from './integrations/debugsymbolicator';
 import { isHardCrash } from './misc';
 import { NativescriptOptions } from './options';
 import { utf8ToBytes } from './vendor';
-import { rewriteFrameIntegration } from './integrations/default';
+import { frameIteratee } from './integrations/default';
 import { splitObject } from './utils/object';
 
 const numberHasDecimals = function (value: number): boolean {
@@ -368,7 +368,7 @@ export namespace NATIVE {
                                 const errorMessage = matches[1];
                                 const jsStackTrace = exceptionvalue.substring(exceptionvalue.indexOf(matches[2]));
                                 const stack = parseErrorStack({ stack: 'at ' + jsStackTrace } as any).reverse();
-                                stack.forEach((frame) => rewriteFrameIntegration._iteratee(frame));
+                                stack.forEach((frame) => frameIteratee && frameIteratee(frame));
                                 addJavascriptExceptionInterface(event, 'Error', errorMessage, stack.reverse());
                                 exception.type = 'NativeScriptException';
                                 exception.value = errorMessage;
@@ -702,5 +702,14 @@ export namespace NATIVE {
     }
     export async function crashedLastRun() {
         return SentrySDK.crashedLastRun;
+    }
+
+    export function captureLog(_level: SeverityLevel, _message: string, _attributes?: Record<string, unknown>): void {
+        if (!enableNative) {
+            return;
+        }
+        // iOS Sentry Cocoa SDK does not yet expose a structured log JS bridge;
+        // logs are captured via the JS SDK envelope transport (sendEnvelope).
+        // This method is a no-op on iOS — the JS-side logger handles delivery.
     }
 }

@@ -1,18 +1,9 @@
-import { addGlobalEventProcessor, getCurrentHub } from '@sentry/core';
-import { logger, stackParserFromStackParserOptions } from '@sentry/utils';
-// xport type ExtendedError = Error & {
-//   jsEngine?: string,
-//   preventSymbolication?: boolean,
-//   componentStack?: string,
-//   forceRedbox?: boolean,
-//   isComponentError?: boolean,
-//   ...
-// };
+import { debug, stackParserFromStackParserOptions } from '@sentry/core';
 const UNKNOWN_FUNCTION = undefined;
-// function createFrame(filename, func, lineno, colno) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function createFrame(frame) {
     frame.in_app = (frame.filename && !frame.filename.includes('node_modules')) || (!!frame.colno && !!frame.lineno);
-    frame.platform = frame.filename.endsWith('.js') ? 'javascript' : 'android';
+    frame.platform = frame.filename && /\.(mjs|js)$/.test(frame.filename) ? 'javascript' : 'android';
     return frame;
 }
 const nativescriptRegex = /^\s*at (?:(.*\).*?|.*?) ?\()?((?:file|native|webpack|<anonymous>|[-a-z]+:|.*bundle|\/)?.*?)(?::(\d+))?(?::(\d+))?\)?\s*$/i;
@@ -66,63 +57,41 @@ export function parseErrorStack(e) {
 /** Tries to symbolicate the JS stack trace on the device. */
 export class DebugSymbolicator {
     constructor() {
-        /**
-         * @inheritDoc
-         */
         this.name = DebugSymbolicator.id;
     }
-    /**
-     * @inheritDoc
-     */
     setupOnce() {
-        addGlobalEventProcessor(async (event, hint) => {
-            const self = getCurrentHub().getIntegration(DebugSymbolicator);
-            if (!self || hint === undefined || hint.originalException === undefined) {
-                return event;
-            }
-            // @ts-ignore
-            const error = hint.originalException;
-            // const parseErrorStack = require('react-native/Libraries/Core/Devtools/parseErrorStack');
-            const stack = parseErrorStack(error);
-            // Ideally this should go into contexts but android sdk doesn't support it
-            event.extra = {
-                ...event.extra,
-                componentStack: error.componentStack,
-                jsEngine: error.jsEngine
-            };
-            await self._symbolicate(event, stack);
-            event.platform = 'node'; // Setting platform node makes sure we do not show source maps errors
-            return event;
-        });
+        // noop — event processing is done in processEvent
     }
-    /**
-     * Symbolicates the stack on the device talking to local dev server.
-     * Mutates the passed event.
-     */
+    async processEvent(event, hint) {
+        if (hint === undefined || hint.originalException === undefined) {
+            return event;
+        }
+        const error = hint.originalException;
+        const stack = parseErrorStack(error);
+        event.extra = {
+            ...event.extra,
+            componentStack: error.componentStack,
+            jsEngine: error.jsEngine
+        };
+        await this._symbolicate(event, stack);
+        event.platform = 'node';
+        return event;
+    }
     async _symbolicate(event, stack) {
         try {
-            // eslint-disable-next-line @typescript-eslint/no-var-requires
             this._replaceFramesInEvent(event, stack);
         }
         catch (error) {
             if (error instanceof Error) {
-                logger.warn(`Unable to symbolicate stack trace: ${error.message}`);
+                debug.warn(`Unable to symbolicate stack trace: ${error.message}`);
             }
         }
     }
-    /**
-     * Replaces the frames in the exception of a error.
-     * @param event Event
-     * @param frames StackFrame[]
-     */
     _replaceFramesInEvent(event, frames) {
         if (event.exception?.values?.[0].stacktrace) {
             event.exception.values[0].stacktrace.frames = frames.reverse();
         }
     }
 }
-/**
- * @inheritDoc
- */
 DebugSymbolicator.id = 'DebugSymbolicator';
 //# sourceMappingURL=debugsymbolicator.js.map

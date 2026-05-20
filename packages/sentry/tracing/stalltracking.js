@@ -1,264 +1,170 @@
-import { logger, timestampInSeconds } from '@sentry/utils';
-/** Margin of error of 20ms */
-const MARGIN_OF_ERROR_SECONDS = 0.02;
-/** How long between each iteration in the event loop tracker timeout */
+import { getRootSpan, setMeasurement, spanToJSON, timestampInSeconds, } from '@sentry/core';
+/** How often the event loop is polled (ms). */
 const LOOP_TIMEOUT_INTERVAL_MS = 50;
-/** Limit for how many transactions the stall tracker will track at a time to prevent leaks due to transactions not being finished */
-const MAX_RUNNING_TRANSACTIONS = 10;
+/** Max number of concurrent spans tracked — prevents leaks if spans are never finished. */
+const MAX_TRACKED_SPANS = 10;
 /**
- * Stall measurement tracker inspired by the `JSEventLoopWatchdog` used internally in React Native:
- * https://github.com/facebook/react-native/blob/006f5afe120c290a37cf6ff896748fbc062bf7ed/Libraries/Interaction/JSEventLoopWatchdog.js
+ * Tracks JavaScript event loop stalls and attaches them as measurements to
+ * navigation spans.
  *
- * However, we modified the interval implementation to instead have a fixed loop timeout interval of `LOOP_TIMEOUT_INTERVAL_MS`.
- * We then would consider that iteration a stall when the total time for that interval to run is greater than `LOOP_TIMEOUT_INTERVAL_MS + minimumStallThreshold`
+ * The algorithm is identical to the one that was in v7: a `setTimeout` loop
+ * fires every `LOOP_TIMEOUT_INTERVAL_MS`. If the actual elapsed time exceeds
+ * `LOOP_TIMEOUT_INTERVAL_MS + minimumStallThreshold`, the excess is counted as
+ * a stall.
+ *
+ * Measurements attached per span:
+ *   - `stall_count`        — number of stalls
+ *   - `stall_total_time`   — total stall duration in ms
+ *   - `stall_longest_time` — longest single stall in ms
  */
 export class StallTrackingInstrumentation {
     constructor(options = { minimumStallThreshold: 50 }) {
         this.isTracking = false;
-        /** Total amount of time of all stalls that occurred during the current tracking session */
-        this._totalStallTime = 0;
-        /** Total number of stalls that occurred during the current tracking session */
         this._stallCount = 0;
-        /** The last timestamp the iteration ran in milliseconds */
+        this._totalStallTime = 0;
         this._lastIntervalMs = 0;
         this._timeout = null;
-        this._statsByTransaction = new Map();
+        /**
+         * Stats snapshot taken when each span started, keyed by the navigation
+         * root span. We also store the "last child end" snapshot for trimEnd spans.
+         */
+        this._statsBySpan = new Map();
         this._minimumStallThreshold = options.minimumStallThreshold;
     }
     /**
-   * @inheritDoc
-   * Not used for this integration. Instead call `registerTransactionStart` to start tracking.
-   */
-    setupOnce() {
-        // Do nothing.
-    }
-    /**
-   * Register a transaction as started. Starts stall tracking if not already running.
-   * @returns A finish method that returns the stall measurements.
-   */
-    onTransactionStart(transaction) {
-        if (this._statsByTransaction.has(transaction)) {
-            logger.error('[StallTracking] Tried to start stall tracking on a transaction already being tracked. Measurements might be lost.');
+     * Attach stall tracking to a navigation span.
+     *
+     * Call this right after `startIdleNavigationSpan()` returns. Pass the same
+     * `client` that was obtained via `getClient()`.
+     *
+     * Stall measurements are attached to `span` automatically when it ends.
+     */
+    trackSpan(client, span) {
+        if (this._statsBySpan.has(span)) {
             return;
         }
         this._startTracking();
-        this._statsByTransaction.set(transaction, {
+        this._statsBySpan.set(span, {
             longestStallTime: 0,
-            atTimestamp: null,
-            atStart: this._getCurrentStats(transaction),
+            atStart: this._currentStats(),
+            atLastChildEnd: null,
         });
-        this._flushLeakedTransactions();
-        if (transaction.spanRecorder) {
-            // eslint-disable-next-line @typescript-eslint/unbound-method
-            const originalAdd = transaction.spanRecorder.add;
-            transaction.spanRecorder.add = (span) => {
-                originalAdd.apply(transaction.spanRecorder, [span]);
-                // eslint-disable-next-line @typescript-eslint/unbound-method
-                const originalSpanFinish = span.finish;
-                span.finish = (endTimestamp) => {
-                    // We let the span determine its own end timestamp as well in case anything gets changed upstream
-                    originalSpanFinish.apply(span, [endTimestamp]);
-                    // The span should set a timestamp, so this would be defined.
-                    if (span.endTimestamp) {
-                        this._markSpanFinish(transaction, span.endTimestamp);
-                    }
-                };
-            };
-        }
-    }
-    /**
-   * Logs a transaction as finished.
-   * Stops stall tracking if no more transactions are running.
-   * @returns The stall measurements
-   */
-    onTransactionFinish(transaction, passedEndTimestamp) {
-        const transactionStats = this._statsByTransaction.get(transaction);
-        if (!transactionStats) {
-            // Transaction has been flushed out somehow, we return null.
-            logger.log('[StallTracking] Stall measurements were not added to transaction due to exceeding the max count.');
-            this._statsByTransaction.delete(transaction);
-            this._shouldStopTracking();
-            return;
-        }
-        const endTimestamp = passedEndTimestamp ?? transaction.endTimestamp;
-        const spans = transaction.spanRecorder
-            ? transaction.spanRecorder.spans
-            : [];
-        const finishedSpanCount = spans.reduce((count, s) => (s !== transaction && s.endTimestamp ? count + 1 : count), 0);
-        const trimEnd = transaction.toContext().trimEnd;
-        const endWillBeTrimmed = trimEnd && finishedSpanCount > 0;
-        /*
-      This is not safe in the case that something changes upstream, but if we're planning to move this over to @sentry/javascript anyways,
-      we can have this temporarily for now.
-    */
-        const isIdleTransaction = 'activities' in transaction;
-        let statsOnFinish;
-        if (endTimestamp && isIdleTransaction) {
-            /*
-        There is different behavior regarding child spans in a normal transaction and an idle transaction. In normal transactions,
-        the child spans that aren't finished will be dumped, while in an idle transaction they're cancelled and finished.
-        Note: `endTimestamp` will always be defined if this is called on an idle transaction finish. This is because we only instrument
-        idle transactions inside `ReactNativeTracing`, which will pass an `endTimestamp`.
-      */
-            // There will be cancelled spans, which means that the end won't be trimmed
-            const spansWillBeCancelled = spans.some((s) => s !== transaction &&
-                s.startTimestamp < endTimestamp &&
-                !s.endTimestamp);
-            if (endWillBeTrimmed && !spansWillBeCancelled) {
-                // the last span's timestamp will be used.
-                if (transactionStats.atTimestamp) {
-                    statsOnFinish = transactionStats.atTimestamp.stats;
+        this._evictLeakedSpans();
+        // Track child span endings so we can snapshot stats at the trim point.
+        const unsubscribeStart = client.on('spanStart', (childSpan) => {
+            if (getRootSpan(childSpan) !== span) {
+                return;
+            }
+            // Subscribe to this child's end once
+            const unsubscribeEnd = client.on('spanEnd', (endedSpan) => {
+                if (endedSpan !== childSpan) {
+                    return;
                 }
-            }
-            else {
-                // this endTimestamp will be used.
-                statsOnFinish = this._getCurrentStats(transaction);
-            }
-        }
-        else if (endWillBeTrimmed) {
-            // If `trimEnd` is used, and there is a span to trim to. If there isn't, then the transaction should use `endTimestamp` or generate one.
-            if (transactionStats.atTimestamp) {
-                statsOnFinish = transactionStats.atTimestamp.stats;
-            }
-        }
-        else if (!endTimestamp) {
-            statsOnFinish = this._getCurrentStats(transaction);
-        }
-        this._statsByTransaction.delete(transaction);
-        this._shouldStopTracking();
-        if (!statsOnFinish) {
-            if (typeof endTimestamp !== 'undefined') {
-                logger.log('[StallTracking] Stall measurements not added due to `endTimestamp` being set.');
-            }
-            else if (trimEnd) {
-                logger.log('[StallTracking] Stall measurements not added due to `trimEnd` being set but we could not determine the stall measurements at that time.');
-            }
-            return;
-        }
-        transaction.setMeasurement('stall_count', statsOnFinish.stall_count.value -
-            transactionStats.atStart.stall_count.value, transactionStats.atStart.stall_count.unit);
-        transaction.setMeasurement('stall_total_time', statsOnFinish.stall_total_time.value -
-            transactionStats.atStart.stall_total_time.value, transactionStats.atStart.stall_total_time.unit);
-        transaction.setMeasurement('stall_longest_time', statsOnFinish.stall_longest_time.value, statsOnFinish.stall_longest_time.unit);
-    }
-    /**
-   * Logs the finish time of the span for use in `trimEnd: true` transactions.
-   */
-    _markSpanFinish(transaction, spanEndTimestamp) {
-        const previousStats = this._statsByTransaction.get(transaction);
-        if (previousStats) {
-            if (Math.abs(timestampInSeconds() - spanEndTimestamp) >
-                MARGIN_OF_ERROR_SECONDS) {
-                logger.log('[StallTracking] Span end not logged due to end timestamp being outside the margin of error from now.');
-                if (previousStats.atTimestamp &&
-                    previousStats.atTimestamp.timestamp < spanEndTimestamp) {
-                    // We also need to delete the stat for the last span, as the transaction would be trimmed to this span not the last one.
-                    this._statsByTransaction.set(transaction, {
-                        ...previousStats,
-                        atTimestamp: null,
+                unsubscribeEnd();
+                const entry = this._statsBySpan.get(span);
+                if (entry) {
+                    this._statsBySpan.set(span, {
+                        ...entry,
+                        atLastChildEnd: this._currentStats(),
                     });
                 }
+            });
+        });
+        // Attach measurements when the navigation span itself ends.
+        const unsubscribeSpanEnd = client.on('spanEnd', (endedSpan) => {
+            if (endedSpan !== span) {
+                return;
             }
-            else {
-                this._statsByTransaction.set(transaction, {
-                    ...previousStats,
-                    atTimestamp: {
-                        timestamp: spanEndTimestamp,
-                        stats: this._getCurrentStats(transaction),
-                    },
-                });
-            }
-        }
+            unsubscribeSpanEnd();
+            unsubscribeStart();
+            this._finalizeSpan(span);
+        });
     }
-    /**
-   * Get the current stats for a transaction at a given time.
-   */
-    _getCurrentStats(transaction) {
+    // ── Private ───────────────────────────────────────────────────────────────
+    _finalizeSpan(span) {
+        const entry = this._statsBySpan.get(span);
+        this._statsBySpan.delete(span);
+        this._stopTrackingIfIdle();
+        if (!entry) {
+            return;
+        }
+        // If the idle span was trimmed to the last child end we use the snapshot
+        // taken at that moment, otherwise use the current stats.
+        const spanJSON = spanToJSON(span);
+        const isTrimmed = spanJSON.data?.['sentry.trimmed'] === true || entry.atLastChildEnd !== null;
+        const statsOnFinish = isTrimmed && entry.atLastChildEnd
+            ? entry.atLastChildEnd
+            : this._currentStats();
+        const stallCount = statsOnFinish.stallCount - entry.atStart.stallCount;
+        const totalStallTime = statsOnFinish.totalStallTime - entry.atStart.totalStallTime;
+        const longestStallTime = entry.longestStallTime;
+        setMeasurement('stall_count', stallCount, 'none', span);
+        setMeasurement('stall_total_time', totalStallTime, 'millisecond', span);
+        setMeasurement('stall_longest_time', longestStallTime, 'millisecond', span);
+    }
+    _currentStats() {
         return {
-            stall_count: { value: this._stallCount, unit: 'none' },
-            stall_total_time: { value: this._totalStallTime, unit: 'millisecond' },
-            stall_longest_time: {
-                value: this._statsByTransaction.get(transaction)?.longestStallTime ?? 0, unit: 'millisecond'
-            },
+            stallCount: this._stallCount,
+            totalStallTime: this._totalStallTime,
+            longestStallTime: 0, // per-span longest is tracked in the map entry
         };
     }
-    /**
-   * Start tracking stalls
-   */
     _startTracking() {
-        if (!this.isTracking) {
-            this.isTracking = true;
-            this._lastIntervalMs = Math.floor(timestampInSeconds() * 1000);
-            this._iteration();
+        if (this.isTracking) {
+            return;
         }
+        this.isTracking = true;
+        this._lastIntervalMs = Math.floor(timestampInSeconds() * 1000);
+        this._scheduleIteration();
     }
-    /**
-   * Stops the stall tracking interval and calls reset().
-   */
     _stopTracking() {
         this.isTracking = false;
         if (this._timeout !== null) {
             clearTimeout(this._timeout);
             this._timeout = null;
         }
-        this._reset();
-    }
-    /**
-   * Will stop tracking if there are no more transactions.
-   */
-    _shouldStopTracking() {
-        if (this._statsByTransaction.size === 0) {
-            this._stopTracking();
-        }
-    }
-    /**
-   * Clears all the collected stats
-   */
-    _reset() {
         this._stallCount = 0;
         this._totalStallTime = 0;
         this._lastIntervalMs = 0;
-        this._statsByTransaction.clear();
     }
-    /**
-   * Iteration of the stall tracking interval. Measures how long the timer strayed from its expected time of running, and how
-   * long the stall is for.
-   */
+    _stopTrackingIfIdle() {
+        if (this._statsBySpan.size === 0) {
+            this._stopTracking();
+        }
+    }
+    _scheduleIteration() {
+        this._timeout = setTimeout(() => this._iteration(), LOOP_TIMEOUT_INTERVAL_MS);
+    }
     _iteration() {
-        const now = timestampInSeconds() * 1000;
-        const totalTimeTaken = now - this._lastIntervalMs;
-        if (totalTimeTaken >=
-            LOOP_TIMEOUT_INTERVAL_MS + this._minimumStallThreshold) {
-            const stallTime = totalTimeTaken - LOOP_TIMEOUT_INTERVAL_MS;
+        const nowMs = Math.floor(timestampInSeconds() * 1000);
+        const elapsed = nowMs - this._lastIntervalMs;
+        if (elapsed >= LOOP_TIMEOUT_INTERVAL_MS + this._minimumStallThreshold) {
+            const stallTime = elapsed - LOOP_TIMEOUT_INTERVAL_MS;
             this._stallCount += 1;
             this._totalStallTime += stallTime;
-            for (const [transaction, value] of this._statsByTransaction.entries()) {
-                const longestStallTime = Math.max(value.longestStallTime ?? 0, stallTime);
-                this._statsByTransaction.set(transaction, {
-                    ...value,
-                    longestStallTime,
+            for (const [span, entry] of this._statsBySpan.entries()) {
+                this._statsBySpan.set(span, {
+                    ...entry,
+                    longestStallTime: Math.max(entry.longestStallTime, stallTime),
                 });
             }
         }
-        this._lastIntervalMs = now;
+        this._lastIntervalMs = nowMs;
         if (this.isTracking) {
-            this._timeout = setTimeout(this._iteration.bind(this), LOOP_TIMEOUT_INTERVAL_MS);
+            this._scheduleIteration();
         }
     }
-    /**
-   * Deletes leaked transactions (Earliest transactions when we have more than MAX_RUNNING_TRANSACTIONS transactions.)
-   */
-    _flushLeakedTransactions() {
-        if (this._statsByTransaction.size > MAX_RUNNING_TRANSACTIONS) {
-            let counter = 0;
-            const len = this._statsByTransaction.size - MAX_RUNNING_TRANSACTIONS;
-            const transactions = this._statsByTransaction.keys();
-            for (const t of transactions) {
-                if (counter >= len)
-                    break;
-                counter += 1;
-                this._statsByTransaction.delete(t);
-            }
+    _evictLeakedSpans() {
+        if (this._statsBySpan.size <= MAX_TRACKED_SPANS) {
+            return;
+        }
+        const toEvict = this._statsBySpan.size - MAX_TRACKED_SPANS;
+        let i = 0;
+        for (const key of this._statsBySpan.keys()) {
+            if (i >= toEvict)
+                break;
+            this._statsBySpan.delete(key);
+            i++;
         }
     }
 }

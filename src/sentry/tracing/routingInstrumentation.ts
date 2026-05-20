@@ -1,57 +1,53 @@
-import { Hub } from '@sentry/hub';
-import { Transaction, TransactionContext } from '@sentry/types';
+import type { BeforeNavigate } from './types';
 
-import { BeforeNavigate } from './types';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type TransactionCreator = (context: any) => unknown | undefined;
 
-export type TransactionCreator = (
-    context: TransactionContext
-) => Transaction | undefined;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type OnConfirmRoute = (context: any) => void;
 
-export type OnConfirmRoute = (context: TransactionContext) => void;
-
+/**
+ * Interface that routing instrumentation implementations must satisfy.
+ *
+ * Implement this and pass an instance as `routingInstrumentation` in `NativescriptTracing`
+ * options to get automatic navigation performance tracing.
+ */
 export interface RoutingInstrumentationInstance {
-    /**
-     * Name of the routing instrumentation
-     */
     readonly name: string;
-    /**
-   * Registers a listener that's called on every route change with a `TransactionContext`.
-   *
-   * Do not overwrite this unless you know what you are doing.
-   *
-   * @param listener A `RouteListener`
-   * @param beforeNavigate BeforeNavigate
-   * @param inConfirmRoute OnConfirmRoute
-   */
     registerRoutingInstrumentation(
         listener: TransactionCreator,
         beforeNavigate: BeforeNavigate,
         onConfirmRoute: OnConfirmRoute
     ): void;
-    /**
-   * To be called when the route changes, BEFORE the new route mounts.
-   * If this is called after a route mounts the child spans will not be correctly attached.
-   *
-   * @param context A `TransactionContext` used to initialize the transaction.
-   */
-    onRouteWillChange(context: TransactionContext): Transaction | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    onRouteWillChange(context: any): unknown | undefined;
 }
 
 /**
- * Base Routing Instrumentation. Can be used by users to manually instrument custom routers.
- * Pass this to the tracing integration, and call `onRouteWillChange` every time before a route changes.
+ * Base routing instrumentation class. Extend this to build a routing instrumentation
+ * for a specific NativeScript navigation library.
+ *
+ * @example
+ * ```ts
+ * class MyRoutingInstrumentation extends RoutingInstrumentation {
+ *     public static instrumentationName = 'my-router';
+ *     public readonly name = MyRoutingInstrumentation.instrumentationName;
+ *
+ *     public registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute) {
+ *         super.registerRoutingInstrumentation(listener, beforeNavigate, onConfirmRoute);
+ *         // hook into your navigation library here and call this.onRouteWillChange(context)
+ *     }
+ * }
+ * ```
  */
 export class RoutingInstrumentation implements RoutingInstrumentationInstance {
     public static instrumentationName: string = 'base-routing-instrumentation';
-
     public readonly name: string = RoutingInstrumentation.instrumentationName;
 
-    protected _getCurrentHub?: () => Hub;
     protected _beforeNavigate?: BeforeNavigate;
     protected _onConfirmRoute?: OnConfirmRoute;
     protected _tracingListener?: TransactionCreator;
 
-    /** @inheritdoc */
     public registerRoutingInstrumentation(
         listener: TransactionCreator,
         beforeNavigate: BeforeNavigate,
@@ -62,28 +58,27 @@ export class RoutingInstrumentation implements RoutingInstrumentationInstance {
         this._onConfirmRoute = onConfirmRoute;
     }
 
-    /** @inheritdoc */
-    public onRouteWillChange(
-        context: TransactionContext
-    ): Transaction | undefined {
-        const transaction = this._tracingListener?.(context);
-
-        if (transaction) {
+    /**
+     * Call this when a route change is about to happen.
+     * `NativescriptTracing` will start an idle span for the navigation.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    public onRouteWillChange(context: any): unknown | undefined {
+        const span = this._tracingListener?.(context);
+        if (span) {
             this._onConfirmRoute?.(context);
         }
-
-        return transaction;
+        return span;
     }
 }
 
 /**
- * Internal base routing instrumentation where `_onConfirmRoute` is not called in onRouteWillChange
+ * Routing instrumentation variant that does NOT call `onConfirmRoute` automatically.
+ * Use this when you want full control over when the route is confirmed.
  */
 export class InternalRoutingInstrumentation extends RoutingInstrumentation {
-    /** @inheritdoc */
-    public onRouteWillChange(
-        context: TransactionContext
-    ): Transaction | undefined {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    public onRouteWillChange(context: any): unknown | undefined {
         return this._tracingListener?.(context);
     }
 }

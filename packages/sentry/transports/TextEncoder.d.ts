@@ -1,2 +1,4 @@
-import { TextEncoderInternal } from '@sentry/types';
-export declare const makeUtf8TextEncoder: () => TextEncoderInternal;
+export declare const makeUtf8TextEncoder: () => {
+    encode: (text: string) => Uint8Array;
+    encoding: string;
+};

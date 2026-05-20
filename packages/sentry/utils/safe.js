@@ -1,4 +1,4 @@
-import { logger } from '@sentry/utils';
+import { debug as logger } from '@sentry/core';
 /**
  * Returns callback factory wrapped with try/catch
  * or the original passed value is it's not a function.

@@ -1,16 +1,8 @@
-import { EventProcessor, Integration } from '@sentry/types';
+import type { Event, Integration } from '@sentry/core';
 /** Default EventOrigin instrumentation */
 export declare class EventOrigin implements Integration {
-    /**
-   * @inheritDoc
-   */
     static id: string;
-    /**
-   * @inheritDoc
-   */
     name: string;
-    /**
-   * @inheritDoc
-   */
-    setupOnce(addGlobalEventProcessor: (e: EventProcessor) => void): void;
+    setupOnce(): void;
+    processEvent(event: Event): Event;
 }

@@ -1,20 +1,12 @@
-import { EventProcessor, Integration, SdkInfo as SdkInfoType } from '@sentry/types';
+import type { Client, Event, Integration, SdkInfo as SdkInfoType } from '@sentry/core';
 type DefaultSdkInfo = Pick<Required<SdkInfoType>, 'name' | 'packages' | 'version'>;
 export declare const defaultSdkInfo: DefaultSdkInfo;
 /** Default SdkInfo instrumentation */
 export declare class SdkInfo implements Integration {
-    /**
-     * @inheritDoc
-     */
     static id: string;
-    /**
-     * @inheritDoc
-     */
     name: string;
     private _nativeSdkInfo;
-    /**
-     * @inheritDoc
-     */
-    setupOnce(addGlobalEventProcessor: (e: EventProcessor) => void): void;
+    setupOnce(): void;
+    processEvent(event: Event, _hint: unknown, _client: Client): Promise<Event>;
 }
 export {};
